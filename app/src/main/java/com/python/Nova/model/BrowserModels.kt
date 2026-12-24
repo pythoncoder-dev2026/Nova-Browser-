@@ -1,0 +1,360 @@
+package com.python.Nova.model
+
+import android.graphics.Bitmap
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
+import java.util.UUID
+
+const val NOVA_HOME_URL = "nova://home"
+
+enum class AppLanguage(val code: String, val displayName: String) {
+    ENGLISH("en", "English"),
+    HINDI("hi", "हिन्दी (Hindi)")
+}
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+    AMOLED("AMOLED Black")
+}
+
+enum class SearchEngine(
+    val displayName: String,
+    val searchUrlTemplate: String,
+    val suggestUrlTemplate: String
+) {
+    GOOGLE(
+        "Google",
+        "https://www.google.com/search?q=%s",
+        "https://suggestqueries.google.com/complete/search?client=firefox&q=%s"
+    ),
+    BING(
+        "Bing",
+        "https://www.bing.com/search?q=%s",
+        "https://api.bing.com/osjson.aspx?query=%s"
+    ),
+    DUCKDUCKGO(
+        "DuckDuckGo",
+        "https://duckduckgo.com/?q=%s",
+        "https://duckduckgo.com/ac/?q=%s&type=list"
+    ),
+    BRAVE(
+        "Brave",
+        "https://search.brave.com/search?q=%s",
+        "https://search.brave.com/api/suggest?q=%s"
+    )
+}
+
+enum class DnsMode(val label: String, val defaultUrl: String) {
+    OFF("Off", ""),
+    AUTOMATIC("Automatic (Cloudflare)", "https://cloudflare-dns.com/dns-query"),
+    CUSTOM("Custom DoH", "")
+}
+
+enum class ProxyProtocol(val label: String) {
+    OFF("Off"),
+    HTTP("HTTP"),
+    HTTPS("HTTPS"),
+    SOCKS5("SOCKS5")
+}
+
+enum class UserAgentPreset(val id: String, val displayName: String, val userAgent: String) {
+    ANDROID_DEFAULT(
+        "preset_android",
+        "Android Default",
+        "" // empty signals system WebView default
+    ),
+    DESKTOP_CHROME(
+        "preset_desktop_chrome",
+        "Desktop Chrome",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    DESKTOP_FIREFOX(
+        "preset_desktop_firefox",
+        "Desktop Firefox",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+    ),
+    IPHONE_SAFARI(
+        "preset_iphone_safari",
+        "iPhone Safari",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1"
+    ),
+    IPAD(
+        "preset_ipad",
+        "iPad",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+    )
+}
+
+enum class ToolbarAction(val label: String) {
+    BACK("Back"),
+    FORWARD("Forward"),
+    HOME("Home"),
+    RELOAD("Reload"),
+    TABS("Tabs"),
+    BOOKMARKS("Bookmarks"),
+    TRANSLATE("Translate"),
+    SPLIT_SCREEN("Split screen"),
+    AUTO_SCROLL("Auto scroll"),
+    DOWNLOADS("Downloads"),
+    MEDIA("Media"),
+    SHARE("Share"),
+    PAGE_TOOLS("Page tools"),
+    NIGHT_FILTER("Blue light filter"),
+    PANIC("Panic")
+}
+
+val DEFAULT_TOOLBAR_BUTTONS = listOf(
+    ToolbarAction.BACK,
+    ToolbarAction.FORWARD,
+    ToolbarAction.HOME,
+    ToolbarAction.RELOAD
+)
+
+enum class GestureShortcutAction(val label: String) {
+    NONE("None"),
+    GO_BACK("Go back"),
+    GO_FORWARD("Go forward"),
+    NEW_TAB("New tab"),
+    CLOSE_TAB("Close tab"),
+    RELOAD("Reload page"),
+    OPEN_HOME("Go to home"),
+    TOGGLE_AUTO_SCROLL("Toggle auto scroll"),
+    TRANSLATE_PAGE("Translate page"),
+    OPEN_TABS("Open tab switcher"),
+    OPEN_BOOKMARKS("Open bookmarks"),
+    PANIC("Panic wipe")
+}
+
+enum class BrowserScreen {
+    BROWSER,
+    TABS,
+    BOOKMARKS,
+    PRIVATE_BOOKMARKS,
+    HISTORY,
+    DOWNLOADS,
+    OFFLINE_PAGES,
+    USER_SCRIPTS,
+    USER_AGENTS,
+    NETWORK,
+    SETTINGS,
+    QR_SCANNER,
+    QR_GENERATOR,
+    SOURCE_VIEWER,
+    READER_MODE,
+    SITE_PERMISSIONS,
+    ABOUT,
+    PASSWORDS,
+    MEDIA_VAULT,
+    ELEMENT_BLOCKER,
+    DATA_USAGE,
+    SPLIT_SCREEN,
+    PDF_VIEWER,
+    CUSTOM_TOOLBAR,
+    GESTURES
+}
+
+data class BrowserTab(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String = NOVA_HOME_URL,
+    val title: String = "New Tab",
+    val isIncognito: Boolean = false,
+    val groupId: Long? = null,
+    val progress: Int = 0,
+    val isLoading: Boolean = false,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isDesktopMode: Boolean = false,
+    val textZoom: Int = 100,
+    val blockedCount: Int = 0,
+    val preview: Bitmap? = null,
+    val profileName: String? = null,
+    val rendererCrashed: Boolean = false,
+    val networkError: String? = null,
+    val lastUpdated: Long = System.currentTimeMillis(),
+    val lastActiveAt: Long = System.currentTimeMillis(),
+    val isSleeping: Boolean = false,
+    val isPlayingAudio: Boolean = false,
+    val videoSpeed: Float = 1.0f,
+    val sessionBytes: Long = 0L,
+    val isTranslated: Boolean = false
+)
+
+data class DetectedMediaItem(
+    val url: String,
+    val mimeType: String,
+    val title: String,
+    val kind: String, // "video" or "audio"
+    val blockedReason: String? = null
+)
+
+data class HttpWarningState(
+    val tabId: String,
+    val url: String,
+    val host: String
+)
+
+data class PasswordPromptState(
+    val origin: String,
+    val host: String,
+    val username: String,
+    val password: String,
+    val isUpdate: Boolean = false,
+    val existingId: Long = 0L
+)
+
+data class ElementBlockEvent(
+    val id: Long,
+    val host: String,
+    val cssSelector: String,
+    val label: String
+)
+
+data class TranslationState(
+    val isTranslating: Boolean = false,
+    val isTranslated: Boolean = false,
+    val sourceLang: String = "",
+    val targetLang: String = "hi",
+    val statusText: String = "",
+    val error: String? = null
+)
+
+data class PdfViewerState(
+    val title: String = "",
+    val filePath: String? = null,
+    val contentUri: String? = null,
+    val sourceUrl: String? = null
+)
+
+data class MediaPlaybackState(
+    val isPlaying: Boolean = false,
+    val title: String = "",
+    val host: String = "",
+    val tabId: String = ""
+)
+
+data class WeatherState(
+    val isLoading: Boolean = false,
+    val city: String = "San Francisco",
+    val temperatureC: Double? = null,
+    val weatherCode: Int = 0,
+    val windKmh: Double? = null,
+    val humidity: Int? = null,
+    val conditionLabel: String = "Unavailable",
+    val error: String? = null
+)
+
+data class RssArticle(
+    val title: String,
+    val link: String,
+    val source: String,
+    val published: String,
+    val summary: String = ""
+)
+
+data class SslErrorDialogState(
+    val url: String,
+    val host: String,
+    val reason: String,
+    val handler: SslErrorHandler
+)
+
+data class SitePermissionPrompt(
+    val origin: String,
+    val resources: List<String>,
+    val webPermissionRequest: PermissionRequest? = null,
+    val isGeolocation: Boolean = false,
+    val geoCallback: ((String, Boolean, Boolean) -> Unit)? = null
+)
+
+data class ProxyStatus(
+    val active: Boolean = false,
+    val listenPort: Int = 0,
+    val modeLabel: String = "Direct",
+    val lastError: String? = null,
+    val failClosed: Boolean = false
+)
+
+data class VpnStatus(
+    val isRunning: Boolean = false,
+    val isConnecting: Boolean = false,
+    val statusText: String = "Disconnected",
+    val endpoint: String = "",
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val error: String? = null
+)
+
+data class ReaderContent(
+    val title: String,
+    val byline: String,
+    val url: String,
+    val paragraphs: List<String>
+)
+
+data class NovaSettings(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val scheduledDarkEnabled: Boolean = false,
+    val scheduledDarkStartHour: Int = 21,
+    val scheduledDarkStartMinute: Int = 0,
+    val scheduledDarkEndHour: Int = 7,
+    val scheduledDarkEndMinute: Int = 0,
+    val forceDarkWebsites: Boolean = false,
+    val blueLightFilterEnabled: Boolean = false,
+    val blueLightIntensity: Float = 0.25f,
+    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val globalUserAgentId: String = UserAgentPreset.ANDROID_DEFAULT.id,
+    val adBlockEnabled: Boolean = true,
+    val totalBlockedAds: Long = 0L,
+    val dataSaverBlockImages: Boolean = false,
+    val dataSaverStopAutoplay: Boolean = true,
+    val blockPopups: Boolean = true,
+    val blockThirdPartyCookies: Boolean = true,
+    val javaScriptEnabled: Boolean = true,
+    val appLockEnabled: Boolean = false,
+    val privateBookmarksLocked: Boolean = true,
+    val homeWallpaperUri: String = "",
+    val weatherCity: String = "San Francisco",
+    val weatherLat: Double = 37.7749,
+    val weatherLon: Double = -122.4194,
+    val weatherEnabled: Boolean = true,
+    val rssEnabled: Boolean = true,
+    val dnsMode: DnsMode = DnsMode.OFF,
+    val customDohUrl: String = "https://dns.quad9.net/dns-query",
+    val proxyProtocol: ProxyProtocol = ProxyProtocol.OFF,
+    val proxyHost: String = "",
+    val proxyPort: Int = 8080,
+    val proxyUsername: String = "",
+    val proxyPassword: String = "",
+    val vpnConfigText: String = "",
+    val vpnEnabled: Boolean = false,
+    val userScriptsEnabled: Boolean = true,
+    // Turn 2 additions
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    val cookieBannerHidingEnabled: Boolean = true,
+    val httpsOnlyMode: Boolean = false,
+    val ramSaverEnabled: Boolean = true,
+    val ramSaverTimeoutMinutes: Int = 10,
+    val swipeBackForwardEnabled: Boolean = true,
+    val gestureLeftAction: GestureShortcutAction = GestureShortcutAction.GO_BACK,
+    val gestureRightAction: GestureShortcutAction = GestureShortcutAction.GO_FORWARD,
+    val gestureLongPressAction: GestureShortcutAction = GestureShortcutAction.OPEN_TABS,
+    val autoScrollSpeed: Float = 1.5f,
+    val downloadsWifiOnly: Boolean = false,
+    val maxParallelDownloads: Int = 4,
+    val backgroundAudioEnabled: Boolean = true,
+    val defaultVideoSpeed: Float = 1.0f,
+    val customToolbarButtons: String = DEFAULT_TOOLBAR_BUTTONS.joinToString(",") { it.name },
+    val vaultPinHash: String = "",
+    val vaultPinSalt: String = "",
+    val vaultUseBiometric: Boolean = true,
+    val passwordManagerBiometric: Boolean = true,
+    val preferredTranslateTarget: String = "hi"
+) {
+    fun toolbarActions(): List<ToolbarAction> {
+        val parsed = customToolbarButtons.split(",")
+            .mapNotNull { name -> runCatching { ToolbarAction.valueOf(name.trim()) }.getOrNull() }
+        return if (parsed.isEmpty()) DEFAULT_TOOLBAR_BUTTONS else parsed
+    }
+}

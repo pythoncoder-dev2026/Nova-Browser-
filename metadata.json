@@ -1,0 +1,6 @@
+{
+  "name": "Nova Browser",
+  "description": "A clean, privacy-focused Android web browser with tabs, ad blocking, user agents, user scripts, DNS-over-HTTPS, proxy, WireGuard VPN, and offline tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Nova Browser</string>
+    <string name="drawer_new_tab">New tab</string>
+    <string name="drawer_incognito_tab">Incognito tab</string>
+    <string name="drawer_bookmarks">Bookmarks</string>
+    <string name="drawer_private_bookmarks">Private bookmarks</string>
+    <string name="drawer_history">History</string>
+    <string name="drawer_downloads">Downloads</string>
+    <string name="drawer_offline_pages">Offline pages</string>
+    <string name="drawer_passwords">Password manager</string>
+    <string name="drawer_media_vault">Media vault</string>
+    <string name="drawer_element_blocker">Element blocker</string>
+    <string name="drawer_data_usage">Data usage</string>
+    <string name="drawer_split_screen">Split screen</string>
+    <string name="drawer_pdf_viewer">PDF viewer</string>
+    <string name="drawer_translate">Translate page</string>
+    <string name="drawer_custom_toolbar">Custom toolbar</string>
+    <string name="drawer_gestures">Gestures &amp; shortcuts</string>
+    <string name="drawer_page_tools">Page tools</string>
+    <string name="drawer_user_scripts">User scripts</string>
+    <string name="drawer_user_agent">User agent</string>
+    <string name="drawer_network">Network (DNS / Proxy / VPN)</string>
+    <string name="drawer_settings">All settings</string>
+    <string name="drawer_panic">Panic button</string>
+</resources>

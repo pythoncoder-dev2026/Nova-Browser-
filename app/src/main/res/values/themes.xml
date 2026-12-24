@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.NovaBrowser" parent="android:Theme.Material.NoActionBar" />
+
+    <style name="Theme.NovaBrowser.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#101238</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/nova_logo</item>
+        <item name="windowSplashScreenIconBackgroundColor">#101238</item>
+        <item name="postSplashScreenTheme">@style/Theme.NovaBrowser</item>
+    </style>
+</resources>

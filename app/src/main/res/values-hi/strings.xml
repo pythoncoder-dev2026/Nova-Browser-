@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Nova Browser</string>
+    <string name="drawer_new_tab">नया टैब</string>
+    <string name="drawer_incognito_tab">गुप्त टैब</string>
+    <string name="drawer_bookmarks">बुकमार्क</string>
+    <string name="drawer_private_bookmarks">निजी बुकमार्क</string>
+    <string name="drawer_history">इतिहास</string>
+    <string name="drawer_downloads">डाउनलोड</string>
+    <string name="drawer_offline_pages">ऑफ़लाइन पेज</string>
+    <string name="drawer_passwords">पासवर्ड प्रबंधक</string>
+    <string name="drawer_media_vault">मीडिया वॉल्ट</string>
+    <string name="drawer_element_blocker">एलिमेंट ब्लॉकर</string>
+    <string name="drawer_data_usage">डेटा उपयोग</string>
+    <string name="drawer_split_screen">स्प्लिट स्क्रीन</string>
+    <string name="drawer_pdf_viewer">PDF व्यूअर</string>
+    <string name="drawer_translate">पेज अनुवाद</string>
+    <string name="drawer_custom_toolbar">कस्टम टूलबार</string>
+    <string name="drawer_gestures">जेस्चर और शॉर्टकट</string>
+    <string name="drawer_page_tools">पेज टूल्स</string>
+    <string name="drawer_user_scripts">यूज़र स्क्रिप्ट</string>
+    <string name="drawer_user_agent">यूज़र एजेंट</string>
+    <string name="drawer_network">नेटवर्क (DNS / Proxy / VPN)</string>
+    <string name="drawer_settings">सभी सेटिंग्स</string>
+    <string name="drawer_panic">पैनिक बटन</string>
+</resources>
