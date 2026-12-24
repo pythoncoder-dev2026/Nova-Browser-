@@ -1,4 +1,4 @@
-name: Build and Publish APK
+name: Build Signed APK
 
 on:
   push:
@@ -11,9 +11,6 @@ permissions:
 concurrency:
   group: apk-build
   cancel-in-progress: false
-
-env:
-  PUBLIC_REPO: ${{ github.repository_owner }}/Nova-Browser
 
 jobs:
   build:
@@ -29,11 +26,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.3.1
-
-      - name: Check public repo access
-        env:
-          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
-        run: gh api "repos/$PUBLIC_REPO" --silent
 
       - name: Load or create keystore
         env:
@@ -93,7 +85,6 @@ jobs:
         run: |
           export VERSION_CODE="$GITHUB_RUN_NUMBER"
           export VERSION_NAME="1.0.$GITHUB_RUN_NUMBER"
-          export UPDATE_REPO="$PUBLIC_REPO"
           if [ -f gradlew ]; then
             chmod +x gradlew && ./gradlew assembleRelease --no-daemon
           else
@@ -102,7 +93,7 @@ jobs:
 
       - name: Sign and publish
         env:
-          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -112,6 +103,6 @@ jobs:
             --ks-pass env:KS_PASS --key-pass env:KS_KEY_PASS \
             --out NovaBrowser.apk aligned.apk
           "$BT/apksigner" verify --print-certs NovaBrowser.apk
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}" NovaBrowser.apk -R "$PUBLIC_REPO" \
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" NovaBrowser.apk \
             --title "Nova Browser 1.0.${GITHUB_RUN_NUMBER}" --notes "Signed release APK"
           rm -f "$KS"
