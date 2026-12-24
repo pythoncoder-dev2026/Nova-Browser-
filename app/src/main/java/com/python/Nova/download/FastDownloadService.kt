@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import com.python.Nova.MainActivity
 import com.python.Nova.NovaApplication
 import com.python.Nova.R
+import com.python.Nova.logging.DevLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -243,6 +244,13 @@ class FastDownloadService : Service() {
             )
             updateNotification("Completed: ${item.fileName}", 100, false)
         }.onFailure { err ->
+            val msg = err.message ?: "Network error"
+            DevLogger.error(
+                tag = "Download",
+                message = "Download failed: $msg (mime=${item.mimeType})",
+                urlForDomainOnly = item.url,
+                throwable = err
+            )
             val curSize = getCurrentTempBytes(targetFile, partCount)
             repo.updateDownloadProgress(
                 downloadId,
@@ -251,7 +259,7 @@ class FastDownloadService : Service() {
                 "Failed",
                 supportsRange,
                 partCount,
-                err.message ?: "Network error"
+                msg
             )
             updateNotification("Download failed: ${item.fileName}", 0, false)
         }

@@ -37,12 +37,14 @@ import com.python.Nova.model.DetectedMediaItem
 import com.python.Nova.model.NOVA_HOME_URL
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.ReaderContent
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.network.AdBlocker
 import com.python.Nova.security.CryptoHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages live WebView instances per tab with strict security defaults:
@@ -92,11 +94,30 @@ class WebViewManager(
         val getDefaultVideoSpeed: () -> Float = { 1.0f }
     )
 
-    private val webViews = mutableMapOf<String, WebView>()
-    private val incognitoProfiles = mutableMapOf<String, String>()
+    private val webViews = ConcurrentHashMap<String, WebView>()
+    private val incognitoProfiles = ConcurrentHashMap<String, String>()
+    // Thread-safe snapshots read on Chromium's background thread inside shouldInterceptRequest.
+    private val currentPageUrls = ConcurrentHashMap<String, String>()
+    @Volatile private var currentAdBlockEnabled: Boolean = true
+    @Volatile private var currentSettings: NovaSettings = NovaSettings()
 
     val isMultiProfileSupported: Boolean
-        get() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        get() = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        }.getOrDefault(false)
+
+    private fun safeEvalJs(webView: WebView?, js: String, callback: ValueCallback<String>? = null) {
+        if (webView == null) return
+        runCatching { webView.evaluateJavascript(js, callback) }
+    }
+
+    fun updateTrackedPageUrl(tabId: String, url: String?) {
+        if (url.isNullOrBlank()) {
+            currentPageUrls.remove(tabId)
+        } else {
+            currentPageUrls[tabId] = url
+        }
+    }
 
     fun getOrCreate(
         tabId: String,
@@ -104,6 +125,8 @@ class WebViewManager(
         settings: NovaSettings,
         callbacks: Callbacks
     ): WebView {
+        currentSettings = settings
+        currentAdBlockEnabled = settings.adBlockEnabled
         webViews[tabId]?.let { existing ->
             applySettings(existing, settings, isIncognito)
             return existing
@@ -112,7 +135,7 @@ class WebViewManager(
         val wv = object : WebView(context) {
             override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
                 super.onScrollChanged(l, t, oldl, oldt)
-                callbacks.onScrollDelta(t - oldt)
+                runCatching { callbacks.onScrollDelta(t - oldt) }
             }
         }
         wv.layoutParams = ViewGroup.LayoutParams(
@@ -132,38 +155,58 @@ class WebViewManager(
         applySettings(wv, settings, isIncognito)
 
         wv.setDownloadListener(DownloadListener { url, ua, cd, mime, len ->
-            callbacks.onDownload(url, ua, cd, mime, len)
+            runCatching {
+                callbacks.onDownload(
+                    url.orEmpty(),
+                    ua.orEmpty(),
+                    cd.orEmpty(),
+                    mime.orEmpty(),
+                    len
+                )
+            }
         })
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                val reqUrl = request?.url?.toString() ?: return null
-                if (!settings.adBlockEnabled) return null
-                val pageUrl = view?.url
-                if (adBlocker.shouldBlock(reqUrl, pageUrl)) {
-                    callbacks.onAdBlocked(tabId)
-                    return adBlocker.emptyBlockedResponse()
-                }
-                return null
+                // CRITICAL: Runs on a Chromium background thread.
+                // NEVER call WebView methods (e.g., view.url) or update UI directly here.
+                return runCatching {
+                    if (!currentAdBlockEnabled) return@runCatching null
+                    val reqUrl = request?.url?.toString() ?: return@runCatching null
+                    val pageUrl = currentPageUrls[tabId]
+                    if (adBlocker.shouldBlock(reqUrl, pageUrl)) {
+                        runCatching { callbacks.onAdBlocked(tabId) }
+                        adBlocker.emptyBlockedResponse()
+                    } else {
+                        null
+                    }
+                }.getOrNull()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase().orEmpty()
-                if (scheme == "http" || scheme == "https") {
-                    val targetUrl = uri.toString()
-                    val host = uri.host?.lowercase().orEmpty()
-                    // HTTPS-Only Mode guard for main frame HTTP navigations
-                    if (scheme == "http" && request.isForMainFrame && settings.httpsOnlyMode && !callbacks.isHttpHostAllowedOnce(host)) {
-                        if (host != "127.0.0.1" && host != "localhost") {
-                            callbacks.onHttpWarning(tabId, targetUrl, host)
-                            return true
+                return runCatching {
+                    val uri = request?.url ?: return@runCatching false
+                    val scheme = uri.scheme?.lowercase().orEmpty()
+                    val activeSettings = currentSettings
+                    if (scheme == "http" || scheme == "https") {
+                        val targetUrl = uri.toString()
+                        val host = uri.host?.lowercase().orEmpty()
+                        // HTTPS-Only Mode guard for main frame HTTP navigations
+                        if (scheme == "http" && request.isForMainFrame && activeSettings.httpsOnlyMode && !callbacks.isHttpHostAllowedOnce(host)) {
+                            if (host != "127.0.0.1" && host != "localhost") {
+                                callbacks.onHttpWarning(tabId, targetUrl, host)
+                                return@runCatching true
+                            }
                         }
+                        if (request.isForMainFrame) {
+                            currentPageUrls[tabId] = targetUrl
+                        }
+                        val customUa = runCatching { callbacks.getEffectiveUserAgent(targetUrl, false) }.getOrDefault("")
+                        runCatching {
+                            view?.settings?.userAgentString = customUa.ifBlank { WebSettings.getDefaultUserAgent(context) }
+                        }
+                        return@runCatching false
                     }
-                    val customUa = callbacks.getEffectiveUserAgent(targetUrl, false)
-                    view?.settings?.userAgentString = customUa.ifBlank { WebSettings.getDefaultUserAgent(context) }
-                    return false
-                }
                 if (scheme == "intent") {
                     val safeFallback = runCatching {
                         val parsed = android.content.Intent.parseUri(uri.toString(), android.content.Intent.URI_INTENT_SCHEME)
@@ -175,112 +218,163 @@ class WebViewManager(
                     if (!safeFallback.isNullOrBlank() && UrlUtils.isSafeNavigableUrl(safeFallback)) {
                         val fbUri = android.net.Uri.parse(safeFallback)
                         if (fbUri.scheme.equals("https", ignoreCase = true) ||
-                            (fbUri.scheme.equals("http", ignoreCase = true) && !settings.httpsOnlyMode)
+                            (fbUri.scheme.equals("http", ignoreCase = true) && !activeSettings.httpsOnlyMode)
                         ) {
-                            view?.loadUrl(safeFallback)
+                            runCatching { view?.loadUrl(safeFallback) }
                         } else if (fbUri.scheme.equals("http", ignoreCase = true)) {
                             callbacks.onHttpWarning(tabId, safeFallback, fbUri.host.orEmpty())
                         }
                     }
-                    return true
+                    return@runCatching true
                 }
                 if (scheme in setOf("mailto", "tel", "sms", "geo")) {
                     callbacks.onOpenExternalScheme(uri.toString())
                 }
-                return true
+                true
+                }.getOrDefault(false)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                val safeUrl = url.orEmpty()
-                callbacks.onPageStarted(tabId, safeUrl)
-                view?.let { callbacks.onNavStateChanged(tabId, it.canGoBack(), it.canGoForward()) }
+                runCatching {
+                    val safeUrl = url.orEmpty()
+                    if (safeUrl.isNotBlank()) currentPageUrls[tabId] = safeUrl
+                    callbacks.onPageStarted(tabId, safeUrl)
+                    view?.let { callbacks.onNavStateChanged(tabId, it.canGoBack(), it.canGoForward()) }
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                val safeUrl = url.orEmpty()
-                val title = view?.title.orEmpty().ifBlank { UrlUtils.displayHost(safeUrl) }
-                callbacks.onPageFinished(tabId, safeUrl, title)
-                val host = UrlUtils.extractHost(safeUrl).orEmpty()
-                view?.let { w ->
-                    callbacks.onNavStateChanged(tabId, w.canGoBack(), w.canGoForward())
-                    if (settings.javaScriptEnabled && UrlUtils.isSafeNavigableUrl(safeUrl)) {
-                        // 1. User scripts
-                        if (settings.userScriptsEnabled) {
-                            callbacks.getScriptsForUrl(safeUrl).forEach { script ->
-                                val wrapped = "(function(){'use strict';try{${script.scriptCode}}catch(e){console.warn('NovaScript:',e);}})();"
-                                w.evaluateJavascript(wrapped, null)
+                runCatching {
+                    val safeUrl = url.orEmpty()
+                    if (safeUrl.isNotBlank()) currentPageUrls[tabId] = safeUrl
+                    val activeSettings = currentSettings
+                    val title = runCatching { view?.title.orEmpty() }.getOrDefault("").ifBlank { UrlUtils.displayHost(safeUrl) }
+                    callbacks.onPageFinished(tabId, safeUrl, title)
+                    val host = UrlUtils.extractHost(safeUrl).orEmpty()
+                    view?.let { w ->
+                        runCatching { callbacks.onNavStateChanged(tabId, w.canGoBack(), w.canGoForward()) }
+                        if (activeSettings.javaScriptEnabled && UrlUtils.isSafeNavigableUrl(safeUrl)) {
+                            // 1. User scripts
+                            if (activeSettings.userScriptsEnabled) {
+                                runCatching { callbacks.getScriptsForUrl(safeUrl) }.getOrDefault(emptyList()).forEach { script ->
+                                    val code = script.scriptCode
+                                    if (code.isNotBlank()) {
+                                        val wrapped = "(function(){'use strict';try{$code}catch(e){console.warn('NovaScript:',e);}})();"
+                                        safeEvalJs(w, wrapped)
+                                    }
+                                }
                             }
-                        }
-                        // 2. Cookie consent banner hiding
-                        if (settings.cookieBannerHidingEnabled) {
-                            w.evaluateJavascript(COOKIE_BANNER_HIDE_JS, null)
-                        }
-                        // 3. Per-site saved blocked elements
-                        if (host.isNotBlank()) {
-                            val blocked = callbacks.getBlockedElementsForHost(host)
-                            if (blocked.isNotEmpty()) {
-                                injectBlockedElementSelectors(w, blocked.map { it.cssSelector })
+                            // 2. Cookie consent banner hiding
+                            if (activeSettings.cookieBannerHidingEnabled) {
+                                safeEvalJs(w, COOKIE_BANNER_HIDE_JS)
                             }
+                            // 3. Per-site saved blocked elements
+                            if (host.isNotBlank()) {
+                                val blocked = runCatching { callbacks.getBlockedElementsForHost(host) }.getOrDefault(emptyList())
+                                if (blocked.isNotEmpty()) {
+                                    runCatching { injectBlockedElementSelectors(w, blocked.map { it.cssSelector }) }
+                                }
+                            }
+                            // 4. Data Saver autoplay guard
+                            if (activeSettings.dataSaverStopAutoplay) {
+                                safeEvalJs(
+                                    w,
+                                    "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){m.autoplay=false;m.pause();});}catch(e){}})();"
+                                )
+                            }
+                            // 5. Media detector + double-tap 10s skip + default playback speed + audio play state
+                            runCatching { injectMediaEnhancer(w, callbacks.getDefaultVideoSpeed()) }
+                            // 6. Password save capture (STRICT: exact HTTPS origin only, NEVER in incognito)
+                            if (!isIncognito && CryptoHelper.extractExactHttpsOrigin(safeUrl) != null) {
+                                safeEvalJs(w, PASSWORD_CAPTURE_JS)
+                            }
+                            // 7. Approximate site data usage reporter
+                            safeEvalJs(w, DATA_USAGE_JS)
                         }
-                        // 4. Data Saver autoplay guard
-                        if (settings.dataSaverStopAutoplay) {
-                            w.evaluateJavascript(
-                                "(function(){document.querySelectorAll('video,audio').forEach(function(m){m.autoplay=false;m.pause();});})();",
-                                null
-                            )
-                        }
-                        // 5. Media detector + double-tap 10s skip + default playback speed + audio play state
-                        injectMediaEnhancer(w, callbacks.getDefaultVideoSpeed())
-                        // 6. Password save capture (STRICT: exact HTTPS origin only, NEVER in incognito)
-                        if (!isIncognito && CryptoHelper.extractExactHttpsOrigin(safeUrl) != null) {
-                            w.evaluateJavascript(PASSWORD_CAPTURE_JS, null)
-                        }
-                        // 7. Approximate site data usage reporter
-                        w.evaluateJavascript(DATA_USAGE_JS, null)
                     }
                 }
             }
 
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                handler?.cancel()
+                runCatching { handler?.cancel() }
                 if (handler != null) {
-                    val errUrl = error?.url ?: view?.url.orEmpty()
-                    val host = UrlUtils.extractHost(errUrl).orEmpty()
-                    val reason = when (error?.primaryError) {
-                        SslError.SSL_EXPIRED -> "The website's security certificate has expired."
-                        SslError.SSL_IDMISMATCH -> "The certificate hostname does not match this site."
-                        SslError.SSL_NOTYETVALID -> "The certificate is not valid yet."
-                        SslError.SSL_UNTRUSTED -> "The certificate authority is not trusted."
-                        SslError.SSL_DATE_INVALID -> "The certificate date is invalid."
-                        else -> "The TLS certificate failed verification."
+                    runCatching {
+                        val errUrl = error?.url ?: runCatching { view?.url.orEmpty() }.getOrDefault("")
+                        val host = UrlUtils.extractHost(errUrl).orEmpty()
+                        val reason = when (error?.primaryError) {
+                            SslError.SSL_EXPIRED -> "The website's security certificate has expired."
+                            SslError.SSL_IDMISMATCH -> "The certificate hostname does not match this site."
+                            SslError.SSL_NOTYETVALID -> "The certificate is not valid yet."
+                            SslError.SSL_UNTRUSTED -> "The certificate authority is not trusted."
+                            SslError.SSL_DATE_INVALID -> "The certificate date is invalid."
+                            else -> "The TLS certificate failed verification."
+                        }
+                        DevLogger.warn(
+                            tag = "WebViewSSL",
+                            message = "SSL error code=${error?.primaryError ?: -1}: $reason",
+                            urlForDomainOnly = errUrl,
+                            isIncognito = isIncognito
+                        )
+                        callbacks.onSslError(errUrl, host, reason, handler)
                     }
-                    callbacks.onSslError(errUrl, host, reason, handler)
                 }
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true) {
+                runCatching {
+                    val code = error?.errorCode ?: -1
                     val desc = error?.description?.toString() ?: "Unable to load page"
-                    callbacks.onNetworkError(tabId, desc)
+                    val isMain = request?.isForMainFrame == true
+                    DevLogger.error(
+                        tag = "WebView",
+                        message = "Error code=$code mainFrame=$isMain desc=$desc",
+                        urlForDomainOnly = request?.url?.toString(),
+                        isIncognito = isIncognito
+                    )
+                    if (isMain) {
+                        callbacks.onNetworkError(tabId, desc)
+                    }
                 }
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                val crashed = detail?.didCrash() ?: false
+                val crashed = runCatching { detail?.didCrash() ?: false }.getOrDefault(true)
+                val lastUrl = currentPageUrls[tabId]
+                DevLogger.error(
+                    tag = "Renderer",
+                    message = "onRenderProcessGone didCrash=$crashed",
+                    urlForDomainOnly = lastUrl,
+                    isIncognito = isIncognito
+                )
                 webViews.remove(tabId)
-                runCatching { view?.destroy() }
-                callbacks.onRendererGone(tabId, crashed)
+                currentPageUrls.remove(tabId)
+                val profileToDelete = incognitoProfiles.remove(tabId)
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? ViewGroup)?.removeView(view)
+                    view?.removeAllViews()
+                    view?.destroy()
+                }
+                if (profileToDelete != null && isMultiProfileSupported) {
+                    runCatching { ProfileStore.getInstance().deleteProfile(profileToDelete) }
+                }
+                runCatching { callbacks.onRendererGone(tabId, crashed) }
                 return true
             }
         }
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                return runCatching {
                 val msg = consoleMessage?.message().orEmpty()
-                val pageUrl = wv.url.orEmpty()
+                if (!msg.startsWith("__NOVA_")) {
+                    return@runCatching super.onConsoleMessage(consoleMessage)
+                }
+                val pageUrl = runCatching { wv.url.orEmpty() }.getOrDefault(currentPageUrls[tabId].orEmpty())
+                val pageTitle = runCatching { wv.title.orEmpty() }.getOrDefault("")
                 val host = UrlUtils.extractHost(pageUrl).orEmpty()
                 when {
                     msg.startsWith(MARKER_PICK) -> {
@@ -310,7 +404,7 @@ class WebViewManager(
                                         DetectedMediaItem(
                                             url = mUrl,
                                             mimeType = mime.ifBlank { if (obj.optString("kind") == "audio") "audio/mpeg" else "video/mp4" },
-                                            title = obj.optString("title").ifBlank { wv.title.orEmpty().ifBlank { "Media file" } },
+                                            title = obj.optString("title").ifBlank { pageTitle.ifBlank { "Media file" } },
                                             kind = obj.optString("kind", "video"),
                                             blockedReason = blocked
                                         )
@@ -319,7 +413,7 @@ class WebViewManager(
                             }
                             callbacks.onMediaDetected(tabId, items)
                         }
-                        return true
+                        return@runCatching true
                     }
                     msg.startsWith(MARKER_AUDIO) -> {
                         val json = msg.removePrefix(MARKER_AUDIO)
@@ -328,11 +422,11 @@ class WebViewManager(
                             callbacks.onAudioPlayingChanged(
                                 tabId,
                                 obj.optBoolean("playing", false),
-                                wv.title.orEmpty().ifBlank { host },
+                                pageTitle.ifBlank { host },
                                 host
                             )
                         }
-                        return true
+                        return@runCatching true
                     }
                     msg.startsWith(MARKER_PW) -> {
                         if (!isIncognito && CryptoHelper.extractExactHttpsOrigin(pageUrl) != null) {
@@ -346,7 +440,7 @@ class WebViewManager(
                                 }
                             }
                         }
-                        return true
+                        return@runCatching true
                     }
                     msg.startsWith(MARKER_BYTES) -> {
                         val json = msg.removePrefix(MARKER_BYTES)
@@ -358,18 +452,19 @@ class WebViewManager(
                                 callbacks.onDataUsageEstimated(tabId, host, bytes, reqs)
                             }
                         }
-                        return true
+                        return@runCatching true
                     }
                 }
-                return super.onConsoleMessage(consoleMessage)
+                super.onConsoleMessage(consoleMessage)
+                }.getOrDefault(false)
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                callbacks.onProgress(tabId, newProgress)
+                runCatching { callbacks.onProgress(tabId, newProgress.coerceIn(0, 100)) }
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) callbacks.onTitleReceived(tabId, title)
+                if (!title.isNullOrBlank()) runCatching { callbacks.onTitleReceived(tabId, title) }
             }
 
             override fun onCreateWindow(
@@ -378,13 +473,16 @@ class WebViewManager(
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                if (settings.blockPopups && !isUserGesture) return false
-                val extra = view?.hitTestResult?.extra
-                if (!extra.isNullOrBlank() && UrlUtils.isSafeNavigableUrl(extra)) {
-                    callbacks.onOpenNewTab(extra, isIncognito)
-                    return true
-                }
-                return false
+                return runCatching {
+                    if (currentSettings.blockPopups && !isUserGesture) return@runCatching false
+                    val extra = view?.hitTestResult?.extra
+                    if (!extra.isNullOrBlank() && UrlUtils.isSafeNavigableUrl(extra)) {
+                        callbacks.onOpenNewTab(extra, isIncognito)
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
             }
 
             override fun onShowFileChooser(
@@ -393,23 +491,23 @@ class WebViewManager(
                 fileChooserParams: FileChooserParams?
             ): Boolean {
                 if (filePathCallback == null) return false
-                return callbacks.onFileChooser(filePathCallback)
+                return runCatching { callbacks.onFileChooser(filePathCallback) }.getOrDefault(false)
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (view != null && callback != null) callbacks.onShowCustomView(view, callback)
+                if (view != null && callback != null) runCatching { callbacks.onShowCustomView(view, callback) }
             }
 
             override fun onHideCustomView() {
-                callbacks.onHideCustomView()
+                runCatching { callbacks.onHideCustomView() }
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
-                if (request != null) callbacks.onPermissionRequest(request)
+                if (request != null) runCatching { callbacks.onPermissionRequest(request) }
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-                if (origin != null && callback != null) callbacks.onGeolocationPrompt(origin, callback)
+                if (origin != null && callback != null) runCatching { callbacks.onGeolocationPrompt(origin, callback) }
             }
         }
 
@@ -419,47 +517,55 @@ class WebViewManager(
 
     @SuppressLint("SetJavaScriptEnabled")
     fun applySettings(webView: WebView, settings: NovaSettings, isIncognito: Boolean) {
-        val ws = webView.settings
-        ws.javaScriptEnabled = settings.javaScriptEnabled
-        ws.domStorageEnabled = !isIncognito || isMultiProfileSupported
-        ws.databaseEnabled = !isIncognito
-        ws.allowFileAccess = false
-        ws.allowContentAccess = false
-        @Suppress("DEPRECATION")
-        ws.allowFileAccessFromFileURLs = false
-        @Suppress("DEPRECATION")
-        ws.allowUniversalAccessFromFileURLs = false
-        ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        ws.loadsImagesAutomatically = !settings.dataSaverBlockImages
-        ws.blockNetworkImage = settings.dataSaverBlockImages
-        ws.mediaPlaybackRequiresUserGesture = settings.dataSaverStopAutoplay
-        ws.javaScriptCanOpenWindowsAutomatically = !settings.blockPopups
-        ws.setSupportMultipleWindows(true)
-        ws.builtInZoomControls = true
-        ws.displayZoomControls = false
-        ws.setSupportZoom(true)
-        ws.loadWithOverviewMode = true
-        ws.useWideViewPort = true
-        ws.cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-        ws.setGeolocationEnabled(true)
-        @Suppress("DEPRECATION")
-        ws.savePassword = false
-        @Suppress("DEPRECATION")
-        ws.saveFormData = false
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
-            WebSettingsCompat.setSafeBrowsingEnabled(ws, true)
-        }
+        currentSettings = settings
+        currentAdBlockEnabled = settings.adBlockEnabled
+        runCatching {
+            val ws = webView.settings
+            ws.javaScriptEnabled = settings.javaScriptEnabled
+            ws.domStorageEnabled = !isIncognito || isMultiProfileSupported
+            @Suppress("DEPRECATION")
+            ws.databaseEnabled = !isIncognito
+            ws.allowFileAccess = false
+            ws.allowContentAccess = false
+            @Suppress("DEPRECATION")
+            ws.allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            ws.allowUniversalAccessFromFileURLs = false
+            ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            ws.loadsImagesAutomatically = !settings.dataSaverBlockImages
+            ws.blockNetworkImage = settings.dataSaverBlockImages
+            ws.mediaPlaybackRequiresUserGesture = settings.dataSaverStopAutoplay
+            ws.javaScriptCanOpenWindowsAutomatically = !settings.blockPopups
+            ws.setSupportMultipleWindows(true)
+            ws.builtInZoomControls = true
+            ws.displayZoomControls = false
+            ws.setSupportZoom(true)
+            ws.loadWithOverviewMode = true
+            ws.useWideViewPort = true
+            ws.cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            @Suppress("DEPRECATION")
+            ws.setGeolocationEnabled(true)
+            @Suppress("DEPRECATION")
+            ws.savePassword = false
+            @Suppress("DEPRECATION")
+            ws.saveFormData = false
+            if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE) }.getOrDefault(false)) {
+                runCatching { WebSettingsCompat.setSafeBrowsingEnabled(ws, true) }
+            }
 
-        val cookieManager = if (isIncognito && isMultiProfileSupported && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching { WebViewCompat.getProfile(webView).cookieManager }.getOrElse { CookieManager.getInstance() }
-        } else {
-            CookieManager.getInstance()
-        }
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, !settings.blockThirdPartyCookies && !isIncognito)
+            runCatching {
+                val cookieManager = if (isIncognito && isMultiProfileSupported) {
+                    runCatching { WebViewCompat.getProfile(webView).cookieManager }.getOrElse { CookieManager.getInstance() }
+                } else {
+                    CookieManager.getInstance()
+                }
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(webView, !settings.blockThirdPartyCookies && !isIncognito)
+            }
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, settings.forceDarkWebsites)
+            if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) }.getOrDefault(false)) {
+                runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, settings.forceDarkWebsites) }
+            }
         }
     }
 
@@ -469,54 +575,57 @@ class WebViewManager(
 
     fun setVideoSpeed(tabId: String, speed: Float) {
         val clamped = speed.coerceIn(0.5f, 3.0f)
-        val js = "(function(){document.querySelectorAll('video,audio').forEach(function(m){m.playbackRate=$clamped;});})();"
-        webViews[tabId]?.evaluateJavascript(js, null)
+        val js = "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){m.playbackRate=$clamped;});}catch(e){}})();"
+        safeEvalJs(webViews[tabId], js)
     }
 
     fun skipMediaSeconds(tabId: String, deltaSeconds: Int) {
-        val js = "(function(){document.querySelectorAll('video,audio').forEach(function(m){if(!isNaN(m.duration))m.currentTime=Math.max(0,Math.min(m.duration,m.currentTime+($deltaSeconds)));else m.currentTime=Math.max(0,m.currentTime+($deltaSeconds));});})();"
-        webViews[tabId]?.evaluateJavascript(js, null)
+        val js = "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){if(!isNaN(m.duration))m.currentTime=Math.max(0,Math.min(m.duration,m.currentTime+($deltaSeconds)));else m.currentTime=Math.max(0,m.currentTime+($deltaSeconds));});}catch(e){}})();"
+        safeEvalJs(webViews[tabId], js)
     }
 
     fun toggleMediaPlayPause(tabId: String) {
-        val js = "(function(){var ms=document.querySelectorAll('video,audio');for(var i=0;i<ms.length;i++){if(!ms[i].paused){ms[i].pause();return;}}if(ms.length>0){ms[0].play().catch(function(){});}})();"
-        webViews[tabId]?.evaluateJavascript(js, null)
+        val js = "(function(){try{var ms=document.querySelectorAll('video,audio');for(var i=0;i<ms.length;i++){if(!ms[i].paused){ms[i].pause();return;}}if(ms.length>0){ms[0].play().catch(function(){});}}catch(e){}})();"
+        safeEvalJs(webViews[tabId], js)
     }
 
     fun pauseAllMedia(tabId: String) {
-        webViews[tabId]?.evaluateJavascript(
-            "(function(){document.querySelectorAll('video,audio').forEach(function(m){m.pause();});})();",
-            null
+        safeEvalJs(
+            webViews[tabId],
+            "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){m.pause();});}catch(e){}})();"
         )
     }
 
     fun scanPageMedia(tabId: String) {
-        webViews[tabId]?.evaluateJavascript(MEDIA_SCAN_JS, null)
+        safeEvalJs(webViews[tabId], MEDIA_SCAN_JS)
     }
 
     fun setElementPickerMode(tabId: String, enabled: Boolean) {
         val js = if (enabled) ELEMENT_PICKER_ENABLE_JS else ELEMENT_PICKER_DISABLE_JS
-        webViews[tabId]?.evaluateJavascript(js, null)
+        safeEvalJs(webViews[tabId], js)
     }
 
     fun injectBlockedElementSelectors(webView: WebView, selectors: List<String>) {
-        if (selectors.isEmpty()) return
-        val css = selectors.joinToString(",") + " { display: none !important; visibility: hidden !important; }"
+        val safeSelectors = selectors.filter { it.isNotBlank() }
+        if (safeSelectors.isEmpty()) return
+        val css = safeSelectors.joinToString(",") + " { display: none !important; visibility: hidden !important; }"
         val quoted = JSONObject.quote(css)
         val js = """
             (function(){
-              var s = document.getElementById('__nova_el_block');
-              if (!s) { s = document.createElement('style'); s.id = '__nova_el_block'; (document.head || document.documentElement).appendChild(s); }
-              s.textContent = $quoted;
+              try {
+                var s = document.getElementById('__nova_el_block');
+                if (!s) { s = document.createElement('style'); s.id = '__nova_el_block'; (document.head || document.documentElement).appendChild(s); }
+                s.textContent = $quoted;
+              } catch(e) {}
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        safeEvalJs(webView, js)
     }
 
     fun applyBlockedElementsToTab(tabId: String, selectors: List<String>) {
         val wv = webViews[tabId] ?: return
         if (selectors.isEmpty()) {
-            wv.evaluateJavascript("(function(){var s=document.getElementById('__nova_el_block');if(s)s.remove();})();", null)
+            safeEvalJs(wv, "(function(){try{var s=document.getElementById('__nova_el_block');if(s)s.remove();}catch(e){}})();")
         } else {
             injectBlockedElementSelectors(wv, selectors)
         }
@@ -525,9 +634,9 @@ class WebViewManager(
     fun applyCookieBannerHiding(tabId: String, enabled: Boolean) {
         val wv = webViews[tabId] ?: return
         if (enabled) {
-            wv.evaluateJavascript(COOKIE_BANNER_HIDE_JS, null)
+            safeEvalJs(wv, COOKIE_BANNER_HIDE_JS)
         } else {
-            wv.evaluateJavascript("(function(){var s=document.getElementById('__nova_cookie_hide');if(s)s.remove();})();", null)
+            safeEvalJs(wv, "(function(){try{var s=document.getElementById('__nova_cookie_hide');if(s)s.remove();}catch(e){}})();")
         }
     }
 
@@ -591,20 +700,22 @@ class WebViewManager(
 
     fun destroyTab(tabId: String, isIncognito: Boolean) {
         val wv = webViews.remove(tabId)
+        currentPageUrls.remove(tabId)
+        val profileName = incognitoProfiles.remove(tabId)
         runCatching {
             if (isIncognito) {
-                wv?.clearCache(true)
-                wv?.clearHistory()
-                wv?.clearFormData()
-                if (isMultiProfileSupported) {
-                    incognitoProfiles.remove(tabId)?.let { profileName ->
-                        ProfileStore.getInstance().deleteProfile(profileName)
-                    }
-                }
+                runCatching { wv?.clearCache(true) }
+                runCatching { wv?.clearHistory() }
+                runCatching { wv?.clearFormData() }
             }
-            wv?.stopLoading()
-            wv?.removeAllViews()
-            wv?.destroy()
+            runCatching { wv?.stopLoading() }
+            runCatching { (wv?.parent as? ViewGroup)?.removeView(wv) }
+            runCatching { wv?.removeAllViews() }
+            runCatching { wv?.destroy() }
+            // Delete incognito profile ONLY after destroying the WebView using it.
+            if (isIncognito && profileName != null && isMultiProfileSupported) {
+                runCatching { ProfileStore.getInstance().deleteProfile(profileName) }
+            }
         }
     }
 

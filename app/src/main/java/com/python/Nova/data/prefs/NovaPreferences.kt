@@ -87,6 +87,7 @@ class NovaPreferences(private val context: Context) {
         val VAULT_USE_BIOMETRIC = booleanPreferencesKey("vault_use_biometric")
         val PASSWORD_MANAGER_BIOMETRIC = booleanPreferencesKey("password_manager_biometric")
         val PREFERRED_TRANSLATE_TARGET = stringPreferencesKey("preferred_translate_target")
+        val DEV_LOGS_ENABLED = booleanPreferencesKey("dev_logs_enabled")
     }
 
     private fun readSettings(p: Preferences): NovaSettings {
@@ -147,7 +148,8 @@ class NovaPreferences(private val context: Context) {
             vaultPinSalt = p[Keys.VAULT_PIN_SALT] ?: "",
             vaultUseBiometric = p[Keys.VAULT_USE_BIOMETRIC] ?: true,
             passwordManagerBiometric = p[Keys.PASSWORD_MANAGER_BIOMETRIC] ?: true,
-            preferredTranslateTarget = p[Keys.PREFERRED_TRANSLATE_TARGET] ?: "hi"
+            preferredTranslateTarget = p[Keys.PREFERRED_TRANSLATE_TARGET] ?: "hi",
+            devLogsEnabled = p[Keys.DEV_LOGS_ENABLED] ?: false
         )
     }
 
@@ -212,6 +214,7 @@ class NovaPreferences(private val context: Context) {
             p[Keys.VAULT_USE_BIOMETRIC] = next.vaultUseBiometric
             p[Keys.PASSWORD_MANAGER_BIOMETRIC] = next.passwordManagerBiometric
             p[Keys.PREFERRED_TRANSLATE_TARGET] = next.preferredTranslateTarget
+            p[Keys.DEV_LOGS_ENABLED] = next.devLogsEnabled
         }
     }
 

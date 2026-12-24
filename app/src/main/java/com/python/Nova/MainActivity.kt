@@ -109,9 +109,13 @@ import com.python.Nova.ui.screens.MediaVaultScreen
 import com.python.Nova.ui.screens.PasswordManagerScreen
 import com.python.Nova.ui.screens.PdfViewerScreen
 import com.python.Nova.ui.screens.SplitScreenView
+import com.python.Nova.logging.DevLogger
+import com.python.Nova.security.CrashReporter
 import com.python.Nova.security.SecurityGuard
+import com.python.Nova.ui.components.CrashReportDialog
 import com.python.Nova.ui.components.RootWarningDialog
 import com.python.Nova.ui.components.TamperBlockedScreen
+import com.python.Nova.ui.screens.DeveloperLogsScreen
 import com.python.Nova.ui.theme.LocalNovaStrings
 import com.python.Nova.ui.theme.stringsFor
 import com.python.Nova.ui.theme.NovaBrowserTheme
@@ -139,6 +143,7 @@ class MainActivity : FragmentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        DevLogger.info("Lifecycle", "MainActivity.onCreate")
 
         handleIncomingIntent(intent)
 
@@ -171,7 +176,13 @@ class MainActivity : FragmentActivity() {
         suppressAutoLockUntilMs = System.currentTimeMillis() + durationMs
     }
 
+    override fun onPause() {
+        DevLogger.info("Lifecycle", "MainActivity.onPause")
+        super.onPause()
+    }
+
     override fun onStop() {
+        DevLogger.info("Lifecycle", "MainActivity.onStop")
         super.onStop()
         if (System.currentTimeMillis() > suppressAutoLockUntilMs && !isChangingConfigurations) {
             viewModel.lockSensitiveScreens()
@@ -181,6 +192,12 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         suppressAutoLockUntilMs = 0L
+        DevLogger.info("Lifecycle", "MainActivity.onResume")
+    }
+
+    override fun onDestroy() {
+        DevLogger.info("Lifecycle", "MainActivity.onDestroy")
+        super.onDestroy()
     }
 
     private fun isSafeExternalUrl(raw: String?): String? {
@@ -357,8 +374,17 @@ private fun NovaBrowserRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val addressFocusRequester = remember { FocusRequester() }
-    val securityStatus = remember { SecurityGuard.evaluate(activity) }
+    val securityStatus = remember {
+        runCatching {
+            (activity.application as? NovaApplication)?.securityStatus ?: SecurityGuard.evaluate(activity)
+        }.getOrDefault(SecurityGuard.SecurityStatus())
+    }
     var rootWarningDismissed by remember { mutableStateOf(false) }
+    var pendingCrashReport by remember {
+        mutableStateOf(
+            if (DevLogger.isEnabled()) CrashReporter.getPendingReport(activity) else null
+        )
+    }
 
     // Apply FLAG_SECURE on password, vault, private bookmarks, incognito, and locked screens
     val shouldProtectScreen =
@@ -720,27 +746,34 @@ private fun NovaBrowserRoot(
                                                         }
                                                     },
                                                     update = { srl ->
-                                                        val wv = viewModel.webViewManager.getOrCreate(
-                                                            activeTab.id,
-                                                            activeTab.isIncognito,
-                                                            settings,
-                                                            callbacksWithVideo
-                                                        )
-                                                        if (wv.parent !== srl) {
-                                                            (wv.parent as? ViewGroup)?.removeView(wv)
-                                                            srl.removeAllViews()
-                                                            srl.addView(
-                                                                wv,
-                                                                ViewGroup.LayoutParams(
-                                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                                )
+                                                        runCatching {
+                                                            val wv = viewModel.webViewManager.getOrCreate(
+                                                                activeTab.id,
+                                                                activeTab.isIncognito,
+                                                                settings,
+                                                                callbacksWithVideo
                                                             )
-                                                        }
-                                                        srl.isEnabled = !activeTab.isLoading
-                                                        srl.isRefreshing = false
-                                                        if (wv.url.isNullOrBlank() && activeTab.url != NOVA_HOME_URL) {
-                                                            wv.loadUrl(activeTab.url)
+                                                            if (wv.parent !== srl) {
+                                                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                                                srl.removeAllViews()
+                                                                srl.addView(
+                                                                    wv,
+                                                                    ViewGroup.LayoutParams(
+                                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                                                    )
+                                                                )
+                                                            }
+                                                            srl.isEnabled = !activeTab.isLoading
+                                                            srl.isRefreshing = false
+                                                            val currentWvUrl = runCatching { wv.url }.getOrNull()
+                                                            if (currentWvUrl.isNullOrBlank() &&
+                                                                activeTab.url != NOVA_HOME_URL &&
+                                                                UrlUtils.isSafeNavigableUrl(activeTab.url)
+                                                            ) {
+                                                                viewModel.webViewManager.updateTrackedPageUrl(activeTab.id, activeTab.url)
+                                                                runCatching { wv.loadUrl(activeTab.url) }
+                                                            }
                                                         }
                                                     },
                                                     modifier = Modifier.fillMaxSize()
@@ -1018,7 +1051,17 @@ private fun NovaBrowserRoot(
                             )
 
                             BrowserScreen.ABOUT -> AboutScreen(
+                                onOpenDeveloperLogs = { viewModel.navigateTo(BrowserScreen.DEVELOPER_LOGS) },
                                 onBack = { viewModel.navigateTo(BrowserScreen.SETTINGS) }
+                            )
+
+                            BrowserScreen.DEVELOPER_LOGS -> DeveloperLogsScreen(
+                                loggingEnabled = settings.devLogsEnabled,
+                                onToggleLogging = { enabled ->
+                                    scope.launch { viewModel.repo.updateSettings { it.copy(devLogsEnabled = enabled) } }
+                                },
+                                onMessage = { viewModel.showMessage(it) },
+                                onBack = { viewModel.navigateTo(BrowserScreen.ABOUT) }
                             )
 
                             BrowserScreen.PASSWORDS -> if (securityStatus.blockSensitiveScreens) {
@@ -1246,6 +1289,23 @@ private fun NovaBrowserRoot(
 
                 if (securityStatus.rootedWarning && !rootWarningDismissed) {
                     RootWarningDialog(onDismiss = { rootWarningDismissed = true })
+                }
+
+                pendingCrashReport?.let { report ->
+                    CrashReportDialog(
+                        report = report,
+                        onCopy = {
+                            runCatching {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nova Crash Report", report))
+                            }
+                            viewModel.showMessage("Crash report copied")
+                        },
+                        onDismiss = {
+                            CrashReporter.clearPendingReport(activity)
+                            pendingCrashReport = null
+                        }
+                    )
                 }
             }
 

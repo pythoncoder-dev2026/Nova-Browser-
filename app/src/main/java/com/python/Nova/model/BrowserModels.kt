@@ -152,7 +152,8 @@ enum class BrowserScreen {
     SPLIT_SCREEN,
     PDF_VIEWER,
     CUSTOM_TOOLBAR,
-    GESTURES
+    GESTURES,
+    DEVELOPER_LOGS
 }
 
 data class BrowserTab(
@@ -350,7 +351,8 @@ data class NovaSettings(
     val vaultPinSalt: String = "",
     val vaultUseBiometric: Boolean = true,
     val passwordManagerBiometric: Boolean = true,
-    val preferredTranslateTarget: String = "hi"
+    val preferredTranslateTarget: String = "hi",
+    val devLogsEnabled: Boolean = false
 ) {
     fun toolbarActions(): List<ToolbarAction> {
         val parsed = customToolbarButtons.split(",")

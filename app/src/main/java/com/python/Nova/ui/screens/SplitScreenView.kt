@@ -278,8 +278,8 @@ private fun SplitPane(
                     @Suppress("DEPRECATION")
                     settings.saveFormData = false
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.SAFE_BROWSING_ENABLE)) {
-                        androidx.webkit.WebSettingsCompat.setSafeBrowsingEnabled(settings, true)
+                    if (runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.SAFE_BROWSING_ENABLE) }.getOrDefault(false)) {
+                        runCatching { androidx.webkit.WebSettingsCompat.setSafeBrowsingEnabled(settings, true) }
                     }
                     settings.blockNetworkImage = blockImages
                     settings.loadsImagesAutomatically = !blockImages
@@ -301,10 +301,25 @@ private fun SplitPane(
                             handler: android.webkit.SslErrorHandler?,
                             error: android.net.http.SslError?
                         ) {
-                            handler?.cancel()
+                            runCatching { handler?.cancel() }
+                        }
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean {
+                            runCatching {
+                                view?.stopLoading()
+                                (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                                view?.destroy()
+                            }
+                            if (webViewRef === view) webViewRef = null
+                            onReload()
+                            return true
                         }
                     }
-                    loadUrl(url)
+                    if (UrlUtils.isSafeNavigableUrl(url)) {
+                        runCatching { loadUrl(url) }
+                    }
                     webViewRef = this
                 }
             },

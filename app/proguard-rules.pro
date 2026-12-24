@@ -17,10 +17,15 @@
     public static boolean isLoggable(java.lang.String, int);
 }
 
-# Native C++ anti-tamper / cert-verification JNI bridge.
--keepclasseswithmembernames class com.python.Nova.security.NativeSecurity {
+# Native C++ anti-tamper / cert-verification JNI bridge (must keep class & method names in R8 full mode).
+-keep class com.python.Nova.security.NativeSecurity {
+    <init>();
     native <methods>;
 }
+
+# Local crash reporter & hidden developer file logger (survives android.util.Log stripping).
+-keep class com.python.Nova.security.CrashReporter { *; }
+-keep class com.python.Nova.logging.DevLogger { *; }
 
 # Room Database: keep generated implementations and database constructor only.
 -keep class * extends androidx.room.RoomDatabase {

@@ -9,10 +9,13 @@ import java.util.zip.GZIPInputStream
 
 class AdBlocker(context: Context) {
 
-    private val blockedHosts = HashSet<String>(1024)
-    private val whitelistHosts = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var blockedHosts: Set<String> = emptySet()
+    @Volatile
+    private var whitelistHosts: Set<String> = emptySet()
 
     init {
+        val loaded = HashSet<String>(1024)
         runCatching {
             val stream = runCatching {
                 GZIPInputStream(context.assets.open("adblock_hosts.txt.gz"))
@@ -23,16 +26,18 @@ class AdBlocker(context: Context) {
                 lines.forEach { raw ->
                     val line = raw.trim().lowercase()
                     if (line.isNotEmpty() && !line.startsWith("#")) {
-                        blockedHosts.add(line)
+                        loaded.add(line)
                     }
                 }
             }
         }
+        blockedHosts = loaded
     }
 
     fun updateWhitelist(hosts: Set<String>) {
-        whitelistHosts.clear()
-        hosts.forEach { whitelistHosts.add(it.trim().lowercase()) }
+        whitelistHosts = hosts.mapNotNull { h ->
+            h.trim().lowercase().takeIf { it.isNotEmpty() }
+        }.toSet()
     }
 
     fun isSiteWhitelisted(pageUrl: String?): Boolean {
@@ -40,15 +45,18 @@ class AdBlocker(context: Context) {
         return matchesDomainSet(pageHost, whitelistHosts)
     }
 
-    fun shouldBlock(requestUrl: String, pageUrl: String?): Boolean {
-        if (pageUrl != null && isSiteWhitelisted(pageUrl)) return false
-        val host = extractHost(requestUrl) ?: return false
-        // Never block first-party requests to the exact same page domain
-        val pageHost = extractHost(pageUrl)
-        if (pageHost != null && (host == pageHost || host.endsWith(".$pageHost"))) {
-            return false
-        }
-        return matchesDomainSet(host, blockedHosts)
+    fun shouldBlock(requestUrl: String?, pageUrl: String?): Boolean {
+        if (requestUrl.isNullOrBlank()) return false
+        return runCatching {
+            if (!pageUrl.isNullOrBlank() && isSiteWhitelisted(pageUrl)) return@runCatching false
+            val host = extractHost(requestUrl) ?: return@runCatching false
+            // Never block first-party requests to the exact same page domain
+            val pageHost = extractHost(pageUrl)
+            if (pageHost != null && (host == pageHost || host.endsWith(".$pageHost"))) {
+                return@runCatching false
+            }
+            matchesDomainSet(host, blockedHosts)
+        }.getOrDefault(false)
     }
 
     fun emptyBlockedResponse(): WebResourceResponse =
@@ -63,6 +71,7 @@ class AdBlocker(context: Context) {
     }
 
     private fun matchesDomainSet(host: String, set: Set<String>): Boolean {
+        if (set.isEmpty()) return false
         var current = host
         while (true) {
             if (set.contains(current)) return true

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Process
 import android.system.OsConstants
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.model.DnsMode
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.ProxyProtocol
@@ -61,16 +62,29 @@ class LocalProxyServer(
 
     fun updateConfig(settings: NovaSettings) {
         config = settings
-        dohResolver.clearCache()
+        runCatching { dohResolver.clearCache() }
         if (shouldBeActive(settings)) {
-            ensureStarted()
-            _status.value = ProxyStatus(
-                active = running.get(),
-                listenPort = listenPort,
-                modeLabel = buildModeLabel(settings),
-                lastError = null,
-                failClosed = true
-            )
+            val started = runCatching { ensureStarted() }
+            if (started.isSuccess) {
+                _status.value = ProxyStatus(
+                    active = running.get(),
+                    listenPort = listenPort,
+                    modeLabel = buildModeLabel(settings),
+                    lastError = null,
+                    failClosed = true
+                )
+            } else {
+                val err = started.exceptionOrNull()?.message ?: "Failed to bind loopback proxy"
+                stop()
+                _status.value = ProxyStatus(
+                    active = false,
+                    listenPort = 0,
+                    modeLabel = buildModeLabel(settings),
+                    lastError = err,
+                    failClosed = true
+                )
+                throw IllegalStateException(err)
+            }
         } else {
             stop()
             _status.value = ProxyStatus(
@@ -101,7 +115,7 @@ class LocalProxyServer(
         if (running.get() && serverSocket != null && !serverSocket!!.isClosed) {
             return serverSocket!!.localPort
         }
-        val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        val socket = ServerSocket(0, 64, InetAddress.getLoopbackAddress())
         serverSocket = socket
         running.set(true)
         executor.submit { acceptLoop(socket) }
@@ -118,7 +132,14 @@ class LocalProxyServer(
     private fun acceptLoop(server: ServerSocket) {
         while (running.get() && !server.isClosed) {
             val client = runCatching { server.accept() }.getOrNull() ?: break
-            executor.submit { handleClient(client) }
+            runCatching {
+                executor.submit {
+                    runCatching { handleClient(client) }
+                        .onFailure { runCatching { client.close() } }
+                }
+            }.onFailure {
+                runCatching { client.close() }
+            }
         }
     }
 
@@ -496,6 +517,7 @@ class LocalProxyServer(
     }
 
     private fun reportError(msg: String) {
+        DevLogger.error("ProxyDNS", msg)
         _status.value = _status.value.copy(lastError = msg)
     }
 

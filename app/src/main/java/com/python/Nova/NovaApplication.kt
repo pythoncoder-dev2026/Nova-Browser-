@@ -4,9 +4,11 @@ import android.app.Application
 import com.python.Nova.data.db.NovaDatabase
 import com.python.Nova.data.prefs.NovaPreferences
 import com.python.Nova.data.repository.NovaRepository
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.network.AdBlocker
 import com.python.Nova.network.LocalProxyServer
 import com.python.Nova.network.ProxyManager
+import com.python.Nova.security.CrashReporter
 import com.python.Nova.security.CryptoHelper
 import com.python.Nova.security.SecurityGuard
 
@@ -27,8 +29,12 @@ class NovaApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        CryptoHelper.init(this)
-        securityStatus = SecurityGuard.evaluate(this)
+        DevLogger.init(this)
+        CrashReporter.install(this)
+        DevLogger.info("Lifecycle", "Application.onCreate")
+        runCatching { CryptoHelper.init(this) }
+        securityStatus = runCatching { SecurityGuard.evaluate(this) }
+            .getOrDefault(SecurityGuard.SecurityStatus())
         database = NovaDatabase.getInstance(this)
         preferences = NovaPreferences(this)
         repository = NovaRepository(database, preferences)

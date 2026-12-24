@@ -11,6 +11,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.python.Nova.MainActivity
 import com.python.Nova.R
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.model.VpnStatus
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
@@ -103,6 +104,7 @@ class NovaVpnService : Service() {
                 val endpointLabel = parsed.peers.firstOrNull()?.endpoint?.map { it.toString() }?.orElse("Configured Peer") ?: "Peer"
                 backend?.setState(tunnel!!, Tunnel.State.UP, scopedConfig)
 
+                DevLogger.info("VPN", "WireGuard tunnel connected")
                 _vpnStatus.value = VpnStatus(
                     isRunning = true,
                     isConnecting = false,
@@ -114,11 +116,13 @@ class NovaVpnService : Service() {
                 startStatsLoop()
             }.onFailure { err ->
                 // Fail-closed: report explicit error status and do not silently pretend VPN is active.
+                val msg = err.message ?: "Failed to bring up WireGuard tunnel"
+                DevLogger.error("VPN", "WireGuard error: $msg", throwable = err)
                 _vpnStatus.value = VpnStatus(
                     isRunning = false,
                     isConnecting = false,
                     statusText = "VPN Error (Blocked / Inactive)",
-                    error = err.message ?: "Failed to bring up WireGuard tunnel"
+                    error = msg
                 )
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()

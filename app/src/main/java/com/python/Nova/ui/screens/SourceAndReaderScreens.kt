@@ -2,6 +2,7 @@ package com.python.Nova.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,13 +32,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,19 +54,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.python.Nova.BuildConfig
 import com.python.Nova.R
 import com.python.Nova.data.db.SitePermissionEntity
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.model.ReaderContent
 import com.python.Nova.ui.components.SubScreenScaffoldHeader
 import com.python.Nova.ui.theme.JetBrainsMonoFamily
 import com.python.Nova.update.UpdateChecker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ReaderModeScreen(
@@ -238,8 +251,30 @@ private fun permLabel(v: Boolean?): String = when (v) {
 
 @Composable
 fun AboutScreen(
+    onOpenDeveloperLogs: () -> Unit = {},
     onBack: () -> Unit
 ) {
+    val aboutContext = LocalContext.current
+    val aboutScope = rememberCoroutineScope()
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+    var showDevPasswordDialog by remember { mutableStateOf(false) }
+    var passwordInput by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf("") }
+    var verifying by remember { mutableStateOf(false) }
+    var lockoutSeconds by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(showDevPasswordDialog, lockoutSeconds) {
+        if (showDevPasswordDialog && lockoutSeconds > 0) {
+            delay(1000L)
+            val updated = DevLogger.getLockoutRemainingSeconds(aboutContext)
+            lockoutSeconds = updated
+            if (updated == 0) {
+                passwordError = ""
+            }
+        }
+    }
+
     Scaffold(
         topBar = { SubScreenScaffoldHeader(title = "About", onBack = onBack) }
     ) { padding ->
@@ -265,7 +300,33 @@ fun AboutScreen(
             Text(
                 "Version ${BuildConfig.VERSION_NAME} • ${BuildConfig.APPLICATION_ID}",
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapTimeMs > 3_500L) {
+                            versionTapCount = 1
+                        } else {
+                            versionTapCount += 1
+                        }
+                        lastTapTimeMs = now
+                        if (versionTapCount >= 7) {
+                            versionTapCount = 0
+                            passwordInput = ""
+                            lockoutSeconds = DevLogger.getLockoutRemainingSeconds(aboutContext)
+                            passwordError = if (lockoutSeconds > 0) {
+                                "Locked for ${lockoutSeconds}s due to failed attempts."
+                            } else {
+                                ""
+                            }
+                            showDevPasswordDialog = true
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .testTag("about_version_text")
             )
             Spacer(Modifier.height(8.dp))
             Card(
@@ -378,5 +439,94 @@ fun AboutScreen(
                 textAlign = TextAlign.Center
             )
         }
+    }
+
+    if (showDevPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!verifying) {
+                    showDevPasswordDialog = false
+                    passwordInput = ""
+                }
+            },
+            title = { Text("Developer Logs") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (lockoutSeconds > 0) {
+                            "Too many wrong attempts. Try again in ${lockoutSeconds}s."
+                        } else {
+                            "Enter the password to open Developer Logs."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (lockoutSeconds > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = {
+                            passwordInput = it
+                            if (lockoutSeconds == 0) passwordError = ""
+                        },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        enabled = lockoutSeconds == 0 && !verifying,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = passwordError.isNotBlank() || lockoutSeconds > 0,
+                        supportingText = if (passwordError.isNotBlank()) {
+                            { Text(passwordError) }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dev_logs_password_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = lockoutSeconds == 0 && !verifying && passwordInput.isNotEmpty(),
+                    onClick = {
+                        val candidate = passwordInput
+                        verifying = true
+                        aboutScope.launch {
+                            val ok = withContext(Dispatchers.Default) {
+                                DevLogger.verifyPassword(candidate)
+                            }
+                            verifying = false
+                            if (ok) {
+                                DevLogger.resetFailedAttempts(aboutContext)
+                                passwordInput = ""
+                                passwordError = ""
+                                showDevPasswordDialog = false
+                                onOpenDeveloperLogs()
+                            } else {
+                                passwordInput = ""
+                                val (attempts, lockSecs) = DevLogger.recordFailedAttempt(aboutContext)
+                                if (lockSecs > 0) {
+                                    lockoutSeconds = lockSecs
+                                    passwordError = "Locked for ${lockSecs}s due to failed attempts."
+                                } else {
+                                    val left = (DevLogger.MAX_FAILED_ATTEMPTS - attempts).coerceAtLeast(0)
+                                    passwordError = "Incorrect password. $left attempt${if (left == 1) "" else "s"} left."
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("dev_logs_unlock_button")
+                ) {
+                    Text(if (verifying) "Checking…" else "Unlock")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !verifying,
+                    onClick = {
+                        showDevPasswordDialog = false
+                        passwordInput = ""
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

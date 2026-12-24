@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -240,8 +241,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var suggestionJob: Job? = null
     private var saveSessionJob: Job? = null
     private var autoScrollJob: Job? = null
-    private var lastBlockedCountFlush = 0L
-    private var pendingBlockedDelta = 0L
+    private val lastBlockedCountFlush = AtomicLong(0L)
+    private val pendingBlockedDelta = AtomicLong(0L)
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -320,8 +321,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val netKey = "${s.dnsMode}|${s.customDohUrl}|${s.proxyProtocol}|${s.proxyHost}|${s.proxyPort}|${s.proxyUsername}|${s.proxyPassword}"
                 if (netKey != lastNetKey) {
                     lastNetKey = netKey
-                    proxyManager.applySettings(s) { err ->
-                        if (err != null) showMessage(err)
+                    runCatching {
+                        proxyManager.applySettings(s) { err ->
+                            if (err != null) showMessage(err)
+                        }
+                    }.onFailure { err ->
+                        showMessage("Proxy error: ${err.message ?: "failed to apply"}")
                     }
                 }
                 _tabs.value.forEach { tab ->
@@ -366,13 +371,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         },
         onAdBlocked = { tabId ->
             updateTab(tabId) { it.copy(blockedCount = it.blockedCount + 1) }
-            pendingBlockedDelta++
+            pendingBlockedDelta.incrementAndGet()
             val now = System.currentTimeMillis()
-            if (now - lastBlockedCountFlush > 1500L) {
-                val delta = pendingBlockedDelta
-                pendingBlockedDelta = 0L
-                lastBlockedCountFlush = now
-                viewModelScope.launch { repo.incrementBlockedAds(delta) }
+            val prev = lastBlockedCountFlush.get()
+            if (now - prev > 1500L && lastBlockedCountFlush.compareAndSet(prev, now)) {
+                val delta = pendingBlockedDelta.getAndSet(0L)
+                if (delta > 0L) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { repo.incrementBlockedAds(delta) }
+                    }
+                }
             }
         },
         onSslError = { url, host, reason, handler ->
@@ -411,7 +419,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         },
         getScriptsForUrl = { url ->
             if (!settings.value.userScriptsEnabled) emptyList()
-            else cachedScripts.filter { it.enabled && UrlUtils.matchesPattern(it.matchPattern, url) }
+            else cachedScripts.filter {
+                it.enabled && runCatching { UrlUtils.matchesPattern(it.matchPattern, url) }.getOrDefault(false)
+            }
         },
         onOpenExternalScheme = { url ->
             runCatching {
@@ -425,10 +435,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             cachedBlockedElements[host.lowercase()].orEmpty()
         },
         onElementPicked = { tabId, host, selector, label ->
-            viewModelScope.launch {
-                val id = repo.addBlockedElement(host, selector, label)
-                _lastBlockedElementEvent.value = ElementBlockEvent(id, host, selector, label)
-                showMessage("Hidden element on $host")
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val id = repo.addBlockedElement(host, selector, label)
+                    _lastBlockedElementEvent.value = ElementBlockEvent(id, host, selector, label)
+                    showMessage("Hidden element on $host")
+                }
             }
         },
         onHttpWarning = { tabId, url, host ->
@@ -445,11 +457,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (playing) {
                 activeMediaTabId = tabId
                 if (settings.value.backgroundAudioEnabled) {
-                    MediaPlaybackService.update(app, title, host, true)
+                    runCatching { MediaPlaybackService.update(app, title, host, true) }
                 }
             } else if (activeMediaTabId == tabId) {
                 if (settings.value.backgroundAudioEnabled) {
-                    MediaPlaybackService.update(app, title, host, false)
+                    runCatching { MediaPlaybackService.update(app, title, host, false) }
                 }
             }
         },
@@ -458,22 +470,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (tab.isIncognito) return@Callbacks
             val origin = CryptoHelper.extractExactHttpsOrigin(url) ?: return@Callbacks
             val host = UrlUtils.extractHost(url).orEmpty()
-            viewModelScope.launch {
-                val existing = repo.findPasswordExact(origin, username)
-                _passwordPrompt.value = PasswordPromptState(
-                    origin = origin,
-                    host = host,
-                    username = username,
-                    password = password,
-                    isUpdate = existing != null,
-                    existingId = existing?.id ?: 0L
-                )
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val existing = repo.findPasswordExact(origin, username)
+                    _passwordPrompt.value = PasswordPromptState(
+                        origin = origin,
+                        host = host,
+                        username = username,
+                        password = password,
+                        isUpdate = existing != null,
+                        existingId = existing?.id ?: 0L
+                    )
+                }
             }
         },
         onDataUsageEstimated = { tabId, host, bytes, reqs ->
             updateTab(tabId) { it.copy(sessionBytes = it.sessionBytes + bytes) }
-            viewModelScope.launch {
-                repo.addSiteDataUsage(host, bytesReceivedDelta = bytes, requestDelta = reqs)
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    repo.addSiteDataUsage(host, bytesReceivedDelta = bytes, requestDelta = reqs)
+                }
             }
         },
         getDefaultVideoSpeed = { settings.value.defaultVideoSpeed }
@@ -603,12 +619,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         if (safeUrl != NOVA_HOME_URL) {
-            val tab = activeTab.value
-            val wv = webViewManager.getOrCreate(tabId, tab.isIncognito, settings.value, webViewCallbacks)
-            val ua = resolveUserAgentString(safeUrl, tab.isDesktopMode)
-            if (ua.isNotBlank()) wv.settings.userAgentString = ua
-            wv.settings.textZoom = tab.textZoom
-            wv.loadUrl(safeUrl)
+            runCatching {
+                val tab = activeTab.value
+                webViewManager.updateTrackedPageUrl(tabId, safeUrl)
+                val wv = webViewManager.getOrCreate(tabId, tab.isIncognito, settings.value, webViewCallbacks)
+                val ua = resolveUserAgentString(safeUrl, tab.isDesktopMode)
+                if (ua.isNotBlank()) runCatching { wv.settings.userAgentString = ua }
+                runCatching { wv.settings.textZoom = tab.textZoom }
+                wv.loadUrl(safeUrl)
+            }.onFailure { err ->
+                updateTab(tabId) { it.copy(isLoading = false, networkError = err.message ?: "Unable to load page") }
+            }
+        } else {
+            webViewManager.updateTrackedPageUrl(tabId, null)
         }
         _currentScreen.value = BrowserScreen.BROWSER
         _bottomBarVisible.value = true
