@@ -2,6 +2,7 @@ package com.python.Nova
 
 import android.app.PictureInPictureParams
 import android.app.SearchManager
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -43,6 +44,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,6 +117,7 @@ import com.python.Nova.security.SecurityGuard
 import com.python.Nova.ui.components.CrashReportDialog
 import com.python.Nova.ui.components.RootWarningDialog
 import com.python.Nova.ui.components.TamperBlockedScreen
+import com.python.Nova.ui.components.WebpageDownloadDialog
 import com.python.Nova.ui.screens.DeveloperLogsScreen
 import com.python.Nova.ui.theme.LocalNovaStrings
 import com.python.Nova.ui.theme.stringsFor
@@ -198,6 +201,21 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         DevLogger.info("Lifecycle", "MainActivity.onDestroy")
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                runCatching { viewModel.trimInactiveTabs(aggressive = true) }
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                runCatching { viewModel.trimInactiveTabs(aggressive = false) }
+            }
+        }
     }
 
     private fun isSafeExternalUrl(raw: String?): String? {
@@ -368,6 +386,7 @@ private fun NovaBrowserRoot(
     val translationBannerVisible by viewModel.translationBannerVisible.collectAsStateWithLifecycle()
     val pdfViewerState by viewModel.pdfViewerState.collectAsStateWithLifecycle()
     val panicDialogVisible by viewModel.panicDialogVisible.collectAsStateWithLifecycle()
+    val webpageDownloadState by viewModel.webpageDownloadState.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -606,6 +625,7 @@ private fun NovaBrowserRoot(
                                     else -> viewModel.navigateTo(target)
                                 }
                             },
+                            onDownloadWebpage = { viewModel.openWebpageDownloadDialog() },
                             onOpenPageTools = { viewModel.openPageTools(true) },
                             onTranslatePage = { viewModel.translateCurrentPage() },
                             onPanicClick = { viewModel.showPanicDialog(true) },
@@ -674,9 +694,12 @@ private fun NovaBrowserRoot(
                                                         onStop = { viewModel.stopAutoScroll() }
                                                     )
                                                 }
+                                                val toolbarActions = remember(settings.customToolbarButtons) {
+                                                    settings.toolbarActions()
+                                                }
                                                 NovaBottomBar(
                                                     visible = bottomBarVisible || activeTab.url == NOVA_HOME_URL,
-                                                    actions = settings.toolbarActions(),
+                                                    actions = toolbarActions,
                                                     tabCount = tabs.size,
                                                     canGoBack = activeTab.canGoBack,
                                                     canGoForward = activeTab.canGoForward,
@@ -729,55 +752,81 @@ private fun NovaBrowserRoot(
                                                 )
                                             }
                                             else -> {
-                                                // Live WebView wrapped in SwipeRefreshLayout for reliable pull-to-refresh
+                                                // Live WebView wrapped in SwipeRefreshLayout with zero redundant re-creation/re-configuration per recomposition
                                                 val callbacksWithVideo = remember(viewModel) {
                                                     viewModel.webViewCallbacks.copy(
                                                         onShowCustomView = { v, cb -> onSetFullscreenCallbacks(v, cb) },
                                                         onHideCustomView = { onExitFullscreenVideo() }
                                                     )
                                                 }
-                                                AndroidView(
-                                                    factory = { ctx ->
-                                                        SwipeRefreshLayout(ctx).apply {
-                                                            setOnRefreshListener {
-                                                                viewModel.reloadOrStop()
-                                                                isRefreshing = false
-                                                            }
-                                                        }
-                                                    },
-                                                    update = { srl ->
-                                                        runCatching {
-                                                            val wv = viewModel.webViewManager.getOrCreate(
-                                                                activeTab.id,
-                                                                activeTab.isIncognito,
-                                                                settings,
-                                                                callbacksWithVideo
-                                                            )
-                                                            if (wv.parent !== srl) {
+                                                key(activeTab.id) {
+                                                    AndroidView(
+                                                        factory = { ctx ->
+                                                            SwipeRefreshLayout(ctx).apply {
+                                                                setOnChildScrollUpCallback { _, _ ->
+                                                                    val child = getChildAt(0) as? android.webkit.WebView
+                                                                    child != null && (child.scrollY > 0 || child.canScrollVertically(-1))
+                                                                }
+                                                                setOnRefreshListener {
+                                                                    viewModel.reloadOrStop()
+                                                                    isRefreshing = false
+                                                                }
+                                                                val wv = viewModel.webViewManager.getOrCreate(
+                                                                    activeTab.id,
+                                                                    activeTab.isIncognito,
+                                                                    settings,
+                                                                    callbacksWithVideo
+                                                                )
                                                                 (wv.parent as? ViewGroup)?.removeView(wv)
-                                                                srl.removeAllViews()
-                                                                srl.addView(
+                                                                addView(
                                                                     wv,
                                                                     ViewGroup.LayoutParams(
                                                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                                                         ViewGroup.LayoutParams.MATCH_PARENT
                                                                     )
                                                                 )
+                                                                tag = activeTab.id
+                                                                val currentWvUrl = runCatching { wv.url }.getOrNull()
+                                                                if (currentWvUrl.isNullOrBlank() &&
+                                                                    activeTab.url != NOVA_HOME_URL &&
+                                                                    UrlUtils.isSafeNavigableUrl(activeTab.url)
+                                                                ) {
+                                                                    viewModel.webViewManager.updateTrackedPageUrl(activeTab.id, activeTab.url)
+                                                                    runCatching { wv.loadUrl(activeTab.url) }
+                                                                }
                                                             }
-                                                            srl.isEnabled = !activeTab.isLoading
-                                                            srl.isRefreshing = false
-                                                            val currentWvUrl = runCatching { wv.url }.getOrNull()
-                                                            if (currentWvUrl.isNullOrBlank() &&
-                                                                activeTab.url != NOVA_HOME_URL &&
-                                                                UrlUtils.isSafeNavigableUrl(activeTab.url)
-                                                            ) {
-                                                                viewModel.webViewManager.updateTrackedPageUrl(activeTab.id, activeTab.url)
-                                                                runCatching { wv.loadUrl(activeTab.url) }
+                                                        },
+                                                        update = { srl ->
+                                                            val desiredEnabled = !activeTab.isLoading
+                                                            if (srl.isEnabled != desiredEnabled) {
+                                                                srl.isEnabled = desiredEnabled
                                                             }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
+                                                            if (srl.isRefreshing) {
+                                                                srl.isRefreshing = false
+                                                            }
+                                                            if (srl.childCount == 0) {
+                                                                runCatching {
+                                                                    val wv = viewModel.webViewManager.getOrCreate(
+                                                                        activeTab.id,
+                                                                        activeTab.isIncognito,
+                                                                        settings,
+                                                                        callbacksWithVideo
+                                                                    )
+                                                                    (wv.parent as? ViewGroup)?.removeView(wv)
+                                                                    srl.addView(
+                                                                        wv,
+                                                                        ViewGroup.LayoutParams(
+                                                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                                                        )
+                                                                    )
+                                                                    srl.tag = activeTab.id
+                                                                }
+                                                            }
+                                                        },
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -926,7 +975,8 @@ private fun NovaBrowserRoot(
                             BrowserScreen.OFFLINE_PAGES -> OfflinePagesScreen(
                                 pages = offlinePages,
                                 onOpenPage = { viewModel.loadOfflineArchive(it) },
-                                onDeletePage = { p -> scope.launch { viewModel.repo.deleteOfflinePage(p) } },
+                                onSharePage = { viewModel.shareOfflinePage(it) },
+                                onDeletePage = { viewModel.deleteOfflinePage(it) },
                                 onBack = { viewModel.goBackToBrowser() }
                             )
 
@@ -1286,6 +1336,16 @@ private fun NovaBrowserRoot(
                         onDismiss = { viewModel.showPanicDialog(false) }
                     )
                 }
+
+                WebpageDownloadDialog(
+                    state = webpageDownloadState,
+                    onFileNameChange = { viewModel.updateWebpageDownloadFileName(it) },
+                    onFormatSelect = { viewModel.selectWebpageDownloadFormat(it) },
+                    onToggleLazyScroll = { viewModel.toggleWebpageDownloadLazyScroll(it) },
+                    onConfirmSave = { viewModel.confirmStartWebpageDownload() },
+                    onConfirmIncognito = { viewModel.proceedIncognitoWebpageDownload() },
+                    onCancel = { viewModel.cancelWebpageDownload() }
+                )
 
                 if (securityStatus.rootedWarning && !rootWarningDismissed) {
                     RootWarningDialog(onDismiss = { rootWarningDismissed = true })

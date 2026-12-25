@@ -50,6 +50,8 @@ class LocalProxyServer(
 
     @Volatile
     private var config: NovaSettings = NovaSettings()
+    @Volatile
+    private var lastDnsKey: String = ""
 
     private val _status = MutableStateFlow(ProxyStatus())
     val status: StateFlow<ProxyStatus> = _status.asStateFlow()
@@ -61,8 +63,12 @@ class LocalProxyServer(
         settings.proxyProtocol != ProxyProtocol.OFF || settings.dnsMode != DnsMode.OFF
 
     fun updateConfig(settings: NovaSettings) {
+        val nextDnsKey = "${settings.dnsMode}|${settings.customDohUrl}"
+        if (nextDnsKey != lastDnsKey) {
+            lastDnsKey = nextDnsKey
+            runCatching { dohResolver.clearCache() }
+        }
         config = settings
-        runCatching { dohResolver.clearCache() }
         if (shouldBeActive(settings)) {
             val started = runCatching { ensureStarted() }
             if (started.isSuccess) {
@@ -115,7 +121,10 @@ class LocalProxyServer(
         if (running.get() && serverSocket != null && !serverSocket!!.isClosed) {
             return serverSocket!!.localPort
         }
-        val socket = ServerSocket(0, 64, InetAddress.getLoopbackAddress())
+        val socket = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 256)
+        }
         serverSocket = socket
         running.set(true)
         executor.submit { acceptLoop(socket) }
@@ -170,9 +179,10 @@ class LocalProxyServer(
                 }
                 return
             }
-            clientSock.soTimeout = 30_000
-            val input = BufferedInputStream(clientSock.getInputStream())
-            val output = BufferedOutputStream(clientSock.getOutputStream())
+            clientSock.soTimeout = 60_000
+            runCatching { clientSock.tcpNoDelay = true }
+            val input = BufferedInputStream(clientSock.getInputStream(), 32 * 1024)
+            val output = BufferedOutputStream(clientSock.getOutputStream(), 32 * 1024)
             val headerBytes = readHeaders(input) ?: return
             val headerText = String(headerBytes, Charsets.ISO_8859_1)
             val lines = headerText.split("\r\n")
@@ -279,8 +289,9 @@ class LocalProxyServer(
             DnsMode.OFF -> InetAddress.getByName(host)
         }
         val socket = Socket()
+        runCatching { socket.tcpNoDelay = true }
         socket.connect(InetSocketAddress(targetAddr, port), 10_000)
-        socket.soTimeout = 30_000
+        socket.soTimeout = 60_000
         return socket
     }
 
@@ -289,12 +300,13 @@ class LocalProxyServer(
         require(cfg.proxyPort in 1..65535) { "Invalid proxy port" }
         val proxyAddr = resolveProxyHost(cfg)
         val raw = Socket()
+        runCatching { raw.tcpNoDelay = true }
         raw.connect(InetSocketAddress(proxyAddr, cfg.proxyPort), 10_000)
-        raw.soTimeout = 30_000
+        raw.soTimeout = 60_000
         return if (cfg.proxyProtocol == ProxyProtocol.HTTPS) {
             val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val sslSock = sslFactory.createSocket(raw, cfg.proxyHost.trim(), cfg.proxyPort, true)
-            sslSock.soTimeout = 30_000
+            sslSock.soTimeout = 60_000
             sslSock
         } else {
             raw
@@ -306,8 +318,9 @@ class LocalProxyServer(
         require(cfg.proxyPort in 1..65535) { "Invalid SOCKS5 port" }
         val proxyAddr = resolveProxyHost(cfg)
         val socket = Socket()
+        runCatching { socket.tcpNoDelay = true }
         socket.connect(InetSocketAddress(proxyAddr, cfg.proxyPort), 10_000)
-        socket.soTimeout = 30_000
+        socket.soTimeout = 60_000
         val out = socket.getOutputStream()
         val inp = socket.getInputStream()
 
@@ -462,13 +475,16 @@ class LocalProxyServer(
     }
 
     private fun copyStream(inp: InputStream, out: OutputStream) {
-        val buf = ByteArray(16 * 1024)
+        val buf = ByteArray(32 * 1024)
         while (true) {
             val n = inp.read(buf)
             if (n == -1) break
             out.write(buf, 0, n)
-            out.flush()
+            if (inp.available() == 0) {
+                out.flush()
+            }
         }
+        out.flush()
     }
 
     private fun readHeaders(inp: InputStream): ByteArray? {

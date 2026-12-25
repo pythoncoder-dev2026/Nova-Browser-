@@ -43,6 +43,9 @@ import com.python.Nova.data.db.UserAgentEntity
 import com.python.Nova.data.db.UserScriptEntity
 import com.python.Nova.data.db.VaultItemEntity
 import com.python.Nova.download.FastDownloadService
+import com.python.Nova.download.WebpageDownloadState
+import com.python.Nova.download.WebpageDownloader
+import com.python.Nova.download.WebpageFormat
 import com.python.Nova.media.MediaPlaybackService
 import com.python.Nova.model.BrowserScreen
 import com.python.Nova.model.BrowserTab
@@ -67,6 +70,7 @@ import com.python.Nova.model.WeatherState
 import com.python.Nova.network.HomeContentClient
 import com.python.Nova.network.NovaVpnService
 import com.python.Nova.security.CryptoHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -82,6 +86,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
@@ -229,6 +235,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _panicDialogVisible = MutableStateFlow(false)
     val panicDialogVisible: StateFlow<Boolean> = _panicDialogVisible.asStateFlow()
 
+    private val _webpageDownloadState = MutableStateFlow(WebpageDownloadState())
+    val webpageDownloadState: StateFlow<WebpageDownloadState> = _webpageDownloadState.asStateFlow()
+    private var webpageDownloadJob: Job? = null
+
     // Caches for synchronous WebView callbacks
     @Volatile private var cachedScripts: List<UserScriptEntity> = emptyList()
     @Volatile private var cachedSiteUas: Map<String, SiteUserAgentEntity> = emptyMap()
@@ -243,6 +253,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var autoScrollJob: Job? = null
     private val lastBlockedCountFlush = AtomicLong(0L)
     private val pendingBlockedDelta = AtomicLong(0L)
+    private val pendingBlockedByTab = ConcurrentHashMap<String, AtomicInteger>()
+    private val lastProgressByTab = ConcurrentHashMap<String, Int>()
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -297,26 +309,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             while (true) {
                 delay(30_000L)
-                val s = settings.value
-                if (!s.ramSaverEnabled) continue
-                val cutoff = System.currentTimeMillis() - (s.ramSaverTimeoutMinutes.coerceAtLeast(1) * 60_000L)
-                val activeId = _activeTabId.value
-                _tabs.value.forEach { tab ->
-                    if (tab.id != activeId &&
-                        !tab.isSleeping &&
-                        !tab.isPlayingAudio &&
-                        tab.url != NOVA_HOME_URL &&
-                        tab.lastActiveAt < cutoff
-                    ) {
-                        val preview = webViewManager.capturePreview(tab.id) ?: tab.preview
-                        webViewManager.sleepTab(tab.id, tab.isIncognito)
-                        updateTab(tab.id) { it.copy(isSleeping = true, preview = preview) }
-                    }
-                }
+                trimInactiveTabs(aggressive = false)
             }
         }
         viewModelScope.launch {
             var lastNetKey = ""
+            var lastWebKey = ""
+            var lastCookieHide: Boolean? = null
             settings.collect { s ->
                 val netKey = "${s.dnsMode}|${s.customDohUrl}|${s.proxyProtocol}|${s.proxyHost}|${s.proxyPort}|${s.proxyUsername}|${s.proxyPassword}"
                 if (netKey != lastNetKey) {
@@ -329,10 +328,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         showMessage("Proxy error: ${err.message ?: "failed to apply"}")
                     }
                 }
-                _tabs.value.forEach { tab ->
-                    webViewManager.getWebView(tab.id)?.let { wv ->
-                        webViewManager.applySettings(wv, s, tab.isIncognito)
-                        webViewManager.applyCookieBannerHiding(tab.id, s.cookieBannerHidingEnabled)
+                val webKey = s.webSettingsKey()
+                val cookieChanged = lastCookieHide != null && lastCookieHide != s.cookieBannerHidingEnabled
+                if (webKey != lastWebKey || cookieChanged) {
+                    val shouldApplyWeb = webKey != lastWebKey
+                    lastWebKey = webKey
+                    lastCookieHide = s.cookieBannerHidingEnabled
+                    _tabs.value.forEach { tab ->
+                        webViewManager.getWebView(tab.id)?.let { wv ->
+                            if (shouldApplyWeb) webViewManager.applySettings(wv, s, tab.isIncognito)
+                            if (cookieChanged) webViewManager.applyCookieBannerHiding(tab.id, s.cookieBannerHidingEnabled)
+                        }
                     }
                 }
             }
@@ -345,15 +351,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val webViewCallbacks = WebViewManager.Callbacks(
         onPageStarted = { tabId, url ->
+            pendingBlockedByTab.remove(tabId)
+            lastProgressByTab[tabId] = 10
             updateTab(tabId) {
-                it.copy(url = url, isLoading = true, progress = 10, networkError = null, rendererCrashed = false)
+                it.copy(url = url, isLoading = true, progress = 10, networkError = null, rendererCrashed = false, blockedCount = 0)
             }
             _bottomBarVisible.value = true
         },
         onPageFinished = { tabId, url, title ->
             val tab = _tabs.value.firstOrNull { it.id == tabId }
+            val pendingTabBlocked = pendingBlockedByTab.remove(tabId)?.get() ?: 0
+            lastProgressByTab[tabId] = 100
             updateTab(tabId) {
-                it.copy(url = url, title = title.ifBlank { UrlUtils.displayHost(url) }, isLoading = false, progress = 100, lastUpdated = System.currentTimeMillis())
+                it.copy(
+                    url = url,
+                    title = title.ifBlank { UrlUtils.displayHost(url) },
+                    isLoading = false,
+                    progress = 100,
+                    blockedCount = it.blockedCount + pendingTabBlocked,
+                    lastUpdated = System.currentTimeMillis()
+                )
+            }
+            val globalDelta = pendingBlockedDelta.getAndSet(0L)
+            if (globalDelta > 0L) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { repo.incrementBlockedAds(globalDelta) }
+                }
             }
             if (tab != null && !tab.isIncognito && UrlUtils.isSafeNavigableUrl(url) && url != NOVA_HOME_URL) {
                 viewModelScope.launch { repo.addHistory(title, url) }
@@ -361,7 +384,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             scheduleSaveSession()
         },
         onProgress = { tabId, progress ->
-            updateTab(tabId) { it.copy(progress = progress, isLoading = progress < 100) }
+            val prev = lastProgressByTab[tabId] ?: -1
+            if (progress == 100 || prev == -1 || kotlin.math.abs(progress - prev) >= 5) {
+                lastProgressByTab[tabId] = progress
+                updateTab(tabId) { it.copy(progress = progress, isLoading = progress < 100) }
+            }
         },
         onTitleReceived = { tabId, title ->
             updateTab(tabId) { it.copy(title = title) }
@@ -370,11 +397,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             updateTab(tabId) { it.copy(canGoBack = canBack, canGoForward = canForward) }
         },
         onAdBlocked = { tabId ->
-            updateTab(tabId) { it.copy(blockedCount = it.blockedCount + 1) }
+            // Accumulate off the main thread without spamming Compose recompositions per subresource.
+            pendingBlockedByTab.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
             pendingBlockedDelta.incrementAndGet()
             val now = System.currentTimeMillis()
             val prev = lastBlockedCountFlush.get()
             if (now - prev > 1500L && lastBlockedCountFlush.compareAndSet(prev, now)) {
+                val tabDelta = pendingBlockedByTab[tabId]?.getAndSet(0) ?: 0
+                if (tabDelta > 0) {
+                    updateTab(tabId) { it.copy(blockedCount = it.blockedCount + tabDelta) }
+                }
                 val delta = pendingBlockedDelta.getAndSet(0L)
                 if (delta > 0L) {
                     viewModelScope.launch(Dispatchers.IO) {
@@ -644,12 +676,55 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showMessage("Offline file is missing.")
             return
         }
-        val tabId = _activeTabId.value
-        val tab = activeTab.value
-        val wv = webViewManager.getOrCreate(tabId, tab.isIncognito, settings.value, webViewCallbacks)
-        updateTab(tabId) { it.copy(url = page.url, title = page.title, networkError = null) }
-        wv.loadUrl(Uri.fromFile(file).toString())
-        _currentScreen.value = BrowserScreen.BROWSER
+        when (WebpageDownloader.detectFormat(page.filePath)) {
+            WebpageFormat.PDF -> {
+                openPdfFile(file, page.title)
+            }
+            WebpageFormat.ZIP -> {
+                val tabId = _activeTabId.value
+                val tab = activeTab.value
+                val wv = webViewManager.getOrCreate(tabId, tab.isIncognito, settings.value, webViewCallbacks)
+                updateTab(tabId) { it.copy(url = page.url, title = page.title, networkError = null) }
+                _currentScreen.value = BrowserScreen.BROWSER
+                viewModelScope.launch {
+                    val html = withContext(Dispatchers.IO) {
+                        WebpageDownloader.loadZipAsSelfContainedHtml(file)
+                    }
+                    if (html != null) {
+                        wv.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null)
+                    } else {
+                        showMessage("Could not open ZIP webpage archive.")
+                    }
+                }
+            }
+            WebpageFormat.MHT -> {
+                val tabId = _activeTabId.value
+                val tab = activeTab.value
+                val wv = webViewManager.getOrCreate(tabId, tab.isIncognito, settings.value, webViewCallbacks)
+                updateTab(tabId) { it.copy(url = page.url, title = page.title, networkError = null) }
+                wv.loadUrl(Uri.fromFile(file).toString())
+                _currentScreen.value = BrowserScreen.BROWSER
+            }
+        }
+    }
+
+    fun shareOfflinePage(page: OfflinePageEntity) {
+        val file = File(page.filePath)
+        if (!file.exists()) {
+            showMessage("Offline file is missing.")
+            return
+        }
+        val fmt = WebpageDownloader.detectFormat(page.filePath)
+        shareFile(file, fmt.mimeType, "Share saved page")
+    }
+
+    fun deleteOfflinePage(page: OfflinePageEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                WebpageDownloader.deleteSavedFiles(app, page.filePath)
+            }
+            repo.deleteOfflinePage(page)
+        }
     }
 
     fun onQueryChanged(query: String) {
@@ -1016,6 +1091,176 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 showMessage("Saved offline: ${tab.title}")
             } else {
                 showMessage("Failed to save offline archive.")
+            }
+        }
+    }
+
+    // --- Webpage Downloader (MHT / PDF / ZIP) ---
+    fun openWebpageDownloadDialog() {
+        val tab = activeTab.value
+        if (tab.url == NOVA_HOME_URL) {
+            showMessage("Open a web page first to download.")
+            return
+        }
+        val wv = webViewManager.getWebView(tab.id)
+        if (wv == null) {
+            showMessage("Page is not ready yet.")
+            return
+        }
+        val suggested = WebpageDownloader.sanitizeBaseFileName(
+            tab.title.ifBlank { UrlUtils.displayHost(tab.url) },
+            fallback = "webpage"
+        )
+        _webpageDownloadState.value = WebpageDownloadState(
+            dialogVisible = true,
+            isIncognitoConfirmPending = false,
+            isSaving = false,
+            pageTitle = tab.title.ifBlank { UrlUtils.displayHost(tab.url) },
+            pageUrl = tab.url,
+            isIncognito = tab.isIncognito,
+            fileNameBase = suggested,
+            format = _webpageDownloadState.value.format,
+            waitForLazyImages = _webpageDownloadState.value.waitForLazyImages
+        )
+    }
+
+    fun updateWebpageDownloadFileName(name: String) {
+        _webpageDownloadState.update { it.copy(fileNameBase = name.take(64)) }
+    }
+
+    fun selectWebpageDownloadFormat(format: WebpageFormat) {
+        _webpageDownloadState.update { it.copy(format = format) }
+    }
+
+    fun toggleWebpageDownloadLazyScroll(enabled: Boolean) {
+        _webpageDownloadState.update { it.copy(waitForLazyImages = enabled) }
+    }
+
+    fun confirmStartWebpageDownload() {
+        val st = _webpageDownloadState.value
+        if (st.isIncognito && !st.isIncognitoConfirmPending) {
+            _webpageDownloadState.update { it.copy(isIncognitoConfirmPending = true) }
+            return
+        }
+        startWebpageDownloadInternal()
+    }
+
+    fun proceedIncognitoWebpageDownload() {
+        _webpageDownloadState.update { it.copy(isIncognitoConfirmPending = false) }
+        startWebpageDownloadInternal()
+    }
+
+    fun cancelWebpageDownload() {
+        webpageDownloadJob?.cancel()
+        webpageDownloadJob = null
+        _webpageDownloadState.update {
+            it.copy(
+                dialogVisible = false,
+                isIncognitoConfirmPending = false,
+                isSaving = false,
+                progress = 0f,
+                statusText = "",
+                skippedResources = 0
+            )
+        }
+    }
+
+    private fun startWebpageDownloadInternal() {
+        val tab = activeTab.value
+        val wv = webViewManager.getWebView(tab.id)
+        if (wv == null || tab.url == NOVA_HOME_URL) {
+            cancelWebpageDownload()
+            showMessage("Page is no longer available.")
+            return
+        }
+        val snapshot = _webpageDownloadState.value
+        val safeBase = WebpageDownloader.sanitizeBaseFileName(snapshot.fileNameBase)
+        _webpageDownloadState.update {
+            it.copy(
+                isIncognitoConfirmPending = false,
+                isSaving = true,
+                fileNameBase = safeBase,
+                progress = 0.04f,
+                statusText = "Starting…",
+                skippedResources = 0
+            )
+        }
+
+        webpageDownloadJob?.cancel()
+        webpageDownloadJob = viewModelScope.launch {
+            val isCancelled: () -> Boolean = { webpageDownloadJob?.isActive != true }
+            val onStatus: (String, Float) -> Unit = { text, prog ->
+                _webpageDownloadState.update { it.copy(statusText = text, progress = prog) }
+            }
+            try {
+                if (snapshot.waitForLazyImages) {
+                    WebpageDownloader.triggerLazyImageLoad(wv, onStatus, isCancelled)
+                }
+                if (isCancelled()) throw CancellationException("Cancelled")
+
+                val result = when (snapshot.format) {
+                    WebpageFormat.MHT -> WebpageDownloader.saveAsMht(
+                        context = app,
+                        webView = wv,
+                        baseName = safeBase,
+                        onStatus = onStatus
+                    )
+                    WebpageFormat.PDF -> WebpageDownloader.saveAsPdf(
+                        context = app,
+                        webView = wv,
+                        baseName = safeBase,
+                        onStatus = onStatus,
+                        isCancelled = isCancelled
+                    )
+                    WebpageFormat.ZIP -> WebpageDownloader.saveAsZip(
+                        context = app,
+                        webView = wv,
+                        pageUrl = snapshot.pageUrl,
+                        baseName = safeBase,
+                        settings = settings.value,
+                        proxyManager = proxyManager,
+                        onStatus = onStatus,
+                        isCancelled = isCancelled
+                    )
+                }
+
+                repo.addOfflinePage(
+                    OfflinePageEntity(
+                        title = snapshot.pageTitle.ifBlank { safeBase },
+                        url = snapshot.pageUrl,
+                        filePath = result.localFile.absolutePath,
+                        sizeBytes = result.sizeBytes
+                    )
+                )
+
+                val summary = if (result.format == WebpageFormat.ZIP) {
+                    if (result.skippedAssets > 0) {
+                        "Saved ${result.displayName} (${result.savedAssets} assets, ${result.skippedAssets} skipped)"
+                    } else {
+                        "Saved ${result.displayName} (${result.savedAssets} assets)"
+                    }
+                } else {
+                    "Saved ${result.displayName} to Downloads & Offline Pages"
+                }
+                _webpageDownloadState.update {
+                    it.copy(
+                        dialogVisible = false,
+                        isSaving = false,
+                        progress = 1f,
+                        statusText = "",
+                        skippedResources = result.skippedAssets
+                    )
+                }
+                showMessage(summary)
+            } catch (_: CancellationException) {
+                showMessage("Webpage download cancelled.")
+            } catch (e: Exception) {
+                _webpageDownloadState.update {
+                    it.copy(dialogVisible = false, isSaving = false, progress = 0f, statusText = "")
+                }
+                showMessage("Download failed: ${e.message ?: "unknown error"}")
+            } finally {
+                webpageDownloadJob = null
             }
         }
     }
@@ -1687,6 +1932,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.panicClearBrowsingData()
             showMessage("Panic wipe complete. Bookmarks, passwords, and vault were kept safe.")
+        }
+    }
+
+    /**
+     * RAM Saver: frees inactive non-audio WebViews when timed out, above the live-tab cap,
+     * or when Android signals memory pressure via onTrimMemory.
+     */
+    fun trimInactiveTabs(aggressive: Boolean = false) {
+        val s = settings.value
+        if (!aggressive && !s.ramSaverEnabled) return
+        val activeId = _activeTabId.value
+        val now = System.currentTimeMillis()
+        val cutoff = now - (s.ramSaverTimeoutMinutes.coerceAtLeast(1) * 60_000L)
+        val liveIds = webViewManager.liveTabIds()
+        val candidates = _tabs.value
+            .filter { tab ->
+                tab.id != activeId &&
+                    !tab.isSleeping &&
+                    !tab.isPlayingAudio &&
+                    tab.url != NOVA_HOME_URL &&
+                    liveIds.contains(tab.id)
+            }
+            .sortedBy { it.lastActiveAt }
+
+        val maxBackgroundLive = if (aggressive) 0 else 3
+        val overflowCount = (candidates.size - maxBackgroundLive).coerceAtLeast(0)
+
+        candidates.forEachIndexed { idx, tab ->
+            if (aggressive || idx < overflowCount || tab.lastActiveAt < cutoff) {
+                val preview = webViewManager.capturePreview(tab.id) ?: tab.preview
+                webViewManager.sleepTab(tab.id, tab.isIncognito)
+                updateTab(tab.id) { it.copy(isSleeping = true, preview = preview) }
+            }
         }
     }
 

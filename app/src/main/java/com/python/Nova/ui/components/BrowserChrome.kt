@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
@@ -543,6 +544,7 @@ fun NovaDrawerContent(
     onNewTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onNavigate: (BrowserScreen) -> Unit,
+    onDownloadWebpage: () -> Unit = {},
     onOpenPageTools: () -> Unit,
     onTranslatePage: () -> Unit,
     onPanicClick: () -> Unit,
@@ -609,6 +611,9 @@ fun NovaDrawerContent(
             }
             DrawerEntry(strings.downloads, Icons.Outlined.Download, currentScreen == BrowserScreen.DOWNLOADS) {
                 onCloseDrawer(); onNavigate(BrowserScreen.DOWNLOADS)
+            }
+            DrawerEntry(strings.downloadWebpage, Icons.Outlined.FileDownload, false) {
+                onCloseDrawer(); onDownloadWebpage()
             }
             DrawerEntry(strings.offlinePages, Icons.Outlined.OfflinePin, currentScreen == BrowserScreen.OFFLINE_PAGES) {
                 onCloseDrawer(); onNavigate(BrowserScreen.OFFLINE_PAGES)

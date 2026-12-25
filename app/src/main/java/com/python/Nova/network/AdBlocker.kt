@@ -1,84 +1,228 @@
 package com.python.Nova.network
 
 import android.content.Context
-import android.net.Uri
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 
+/**
+ * Fast, thread-safe ad & tracker blocker designed for zero overhead inside shouldInterceptRequest:
+ * - Loads bundled host list ONCE on a background thread into an immutable HashSet.
+ * - Zero database, disk, regex, or android.net.Uri allocations per request.
+ * - Protects known image/video CDNs from false-positive blocking.
+ */
 class AdBlocker(context: Context) {
 
     @Volatile
-    private var blockedHosts: Set<String> = emptySet()
+    private var blockedHosts: HashSet<String> = HashSet(0)
+
     @Volatile
-    private var whitelistHosts: Set<String> = emptySet()
+    private var whitelistHosts: HashSet<String> = HashSet(0)
+
+    private val loadStarted = AtomicBoolean(false)
 
     init {
-        val loaded = HashSet<String>(1024)
-        runCatching {
-            val stream = runCatching {
-                GZIPInputStream(context.assets.open("adblock_hosts.txt.gz"))
-            }.getOrElse {
-                context.assets.open("adblock_hosts.txt")
-            }
-            stream.bufferedReader().useLines { lines ->
-                lines.forEach { raw ->
-                    val line = raw.trim().lowercase()
-                    if (line.isNotEmpty() && !line.startsWith("#")) {
-                        loaded.add(line)
+        val appContext = context.applicationContext
+        if (loadStarted.compareAndSet(false, true)) {
+            Thread({
+                val loaded = HashSet<String>(512)
+                runCatching {
+                    val stream = runCatching {
+                        GZIPInputStream(appContext.assets.open("adblock_hosts.txt.gz"))
+                    }.getOrElse {
+                        appContext.assets.open("adblock_hosts.txt")
+                    }
+                    stream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        lines.forEach { raw ->
+                            val line = raw.trim().lowercase()
+                            if (line.isNotEmpty() && !line.startsWith("#")) {
+                                loaded.add(line)
+                            }
+                        }
                     }
                 }
+                // Remove any accidental CDN collisions
+                loaded.removeAll(SAFE_MEDIA_CDN_HOSTS)
+                blockedHosts = loaded
+            }, "NovaAdBlockLoader").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY
+                start()
             }
         }
-        blockedHosts = loaded
     }
 
     fun updateWhitelist(hosts: Set<String>) {
-        whitelistHosts = hosts.mapNotNull { h ->
-            h.trim().lowercase().takeIf { it.isNotEmpty() }
-        }.toSet()
+        val copy = HashSet<String>(hosts.size * 2 + 1)
+        for (h in hosts) {
+            val clean = h.trim().lowercase().trimEnd('.')
+            if (clean.isNotEmpty()) copy.add(clean)
+        }
+        whitelistHosts = copy
     }
 
     fun isSiteWhitelisted(pageUrl: String?): Boolean {
-        val pageHost = extractHost(pageUrl) ?: return false
+        val pageHost = extractHostFast(pageUrl) ?: return false
         return matchesDomainSet(pageHost, whitelistHosts)
     }
 
-    fun shouldBlock(requestUrl: String?, pageUrl: String?): Boolean {
-        if (requestUrl.isNullOrBlank()) return false
-        return runCatching {
-            if (!pageUrl.isNullOrBlank() && isSiteWhitelisted(pageUrl)) return@runCatching false
-            val host = extractHost(requestUrl) ?: return@runCatching false
-            // Never block first-party requests to the exact same page domain
-            val pageHost = extractHost(pageUrl)
-            if (pageHost != null && (host == pageHost || host.endsWith(".$pageHost"))) {
-                return@runCatching false
-            }
-            matchesDomainSet(host, blockedHosts)
-        }.getOrDefault(false)
+    /**
+     * Returns the blocked domain name if the request should be blocked, or null if allowed.
+     * Safe to invoke from Chromium's background IO thread with zero allocations for common paths.
+     */
+    fun matchBlockedDomain(requestUrl: String?, pageUrl: String?): String? {
+        if (requestUrl.isNullOrEmpty()) return null
+        // Fast skip for non-HTTP(S) schemes (data:, blob:, about:, nova:)
+        val first = requestUrl[0]
+        if (first != 'h' && first != 'H') return null
+
+        val hosts = blockedHosts
+        if (hosts.isEmpty()) return null
+
+        val reqHost = extractHostFast(requestUrl) ?: return null
+        // Never block image/video/asset CDNs
+        if (matchesDomainSet(reqHost, SAFE_MEDIA_CDN_HOSTS)) return null
+
+        val pageHost = extractHostFast(pageUrl)
+        if (pageHost != null) {
+            // Respect per-site whitelist
+            val wl = whitelistHosts
+            if (wl.isNotEmpty() && matchesDomainSet(pageHost, wl)) return null
+            // Never block first-party requests (exact host or subdomain of page host)
+            if (reqHost == pageHost || reqHost.endsWith(".$pageHost")) return null
+        }
+
+        return if (matchesDomainSet(reqHost, hosts)) reqHost else null
     }
 
+    fun shouldBlock(requestUrl: String?, pageUrl: String?): Boolean =
+        matchBlockedDomain(requestUrl, pageUrl) != null
+
     fun emptyBlockedResponse(): WebResourceResponse =
-        WebResourceResponse("text/plain", "UTF-8", 204, "Blocked by Nova", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            204,
+            "Blocked by Nova",
+            EMPTY_HEADERS,
+            ByteArrayInputStream(EMPTY_BYTES)
+        )
 
     val bundledHostCount: Int
         get() = blockedHosts.size
 
-    private fun extractHost(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        return runCatching { Uri.parse(url).host?.lowercase()?.trimEnd('.') }.getOrNull()
-    }
+    companion object {
+        private val EMPTY_BYTES = ByteArray(0)
+        private val EMPTY_HEADERS = emptyMap<String, String>()
 
-    private fun matchesDomainSet(host: String, set: Set<String>): Boolean {
-        if (set.isEmpty()) return false
-        var current = host
-        while (true) {
-            if (set.contains(current)) return true
-            val dot = current.indexOf('.')
-            if (dot == -1 || dot + 1 >= current.length) break
-            current = current.substring(dot + 1)
+        /**
+         * Explicit allowlist of legitimate image, video, font, and web asset CDNs
+         * so subresource blocking never breaks page media.
+         */
+        private val SAFE_MEDIA_CDN_HOSTS: HashSet<String> = hashSetOf(
+            "gstatic.com",
+            "googleusercontent.com",
+            "ggpht.com",
+            "ytimg.com",
+            "googlevideo.com",
+            "fbcdn.net",
+            "cdninstagram.com",
+            "twimg.com",
+            "pinimg.com",
+            "licdn.com",
+            "redd.it",
+            "redditmedia.com",
+            "imgur.com",
+            "giphy.com",
+            "tenor.com",
+            "vimeocdn.com",
+            "jwpcdn.com",
+            "cloudinary.com",
+            "imgix.net",
+            "unsplash.com",
+            "pexels.com",
+            "cloudfront.net",
+            "akamaized.net",
+            "akamaihd.net",
+            "fastly.net",
+            "fastlylb.net",
+            "azureedge.net",
+            "edgecastcdn.net",
+            "b-cdn.net",
+            "bunnycdn.com",
+            "cdnjs.cloudflare.com",
+            "jsdelivr.net",
+            "unpkg.com",
+            "shopifycdn.com",
+            "squarespace-cdn.com",
+            "wixstatic.com",
+            "i0.wp.com",
+            "i1.wp.com",
+            "i2.wp.com",
+            "s0.wp.com",
+            "tiktokcdn.com",
+            "byteimg.com",
+            "ibytedtos.com",
+            "muscdn.com",
+            "wikimedia.org",
+            "sndcdn.com",
+            "scdn.co",
+            "spotifycdn.com",
+            "nflximg.net",
+            "nflxvideo.net",
+            "githubassets.com",
+            "githubusercontent.com",
+            "media-amazon.com",
+            "ssl-images-amazon.com",
+            "images-amazon.com",
+            "flixcart.com",
+            "graph.instagram.com"
+        )
+
+        /**
+         * Allocation-light URL host extraction avoiding android.net.Uri.parse() and regexes.
+         */
+        fun extractHostFast(url: String?): String? {
+            if (url.isNullOrEmpty()) return null
+            val schemeEnd = url.indexOf("://")
+            val hostStart = if (schemeEnd >= 0) schemeEnd + 3 else return null
+            if (hostStart >= url.length) return null
+
+            var end = url.length
+            var colonPos = -1
+            var atPos = -1
+            for (i in hostStart until url.length) {
+                when (url[i]) {
+                    '/', '?', '#' -> {
+                        end = i
+                        break
+                    }
+                    '@' -> atPos = i
+                    ':' -> colonPos = i
+                }
+            }
+            val start = if (atPos in hostStart until end) atPos + 1 else hostStart
+            val hostEnd = if (colonPos in start until end && url[start] != '[') colonPos else end
+            if (hostEnd <= start) return null
+            var cleanEnd = hostEnd
+            while (cleanEnd > start && url[cleanEnd - 1] == '.') {
+                cleanEnd--
+            }
+            if (cleanEnd <= start) return null
+            return url.substring(start, cleanEnd).lowercase()
         }
-        return false
+
+        private fun matchesDomainSet(host: String, set: Set<String>): Boolean {
+            if (set.isEmpty()) return false
+            if (set.contains(host)) return true
+            var dot = host.indexOf('.')
+            while (dot != -1 && dot + 1 < host.length) {
+                val parent = host.substring(dot + 1)
+                if (set.contains(parent)) return true
+                dot = host.indexOf('.', dot + 1)
+            }
+            return false
+        }
     }
 }

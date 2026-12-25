@@ -309,7 +309,7 @@ data class NovaSettings(
     val adBlockEnabled: Boolean = true,
     val totalBlockedAds: Long = 0L,
     val dataSaverBlockImages: Boolean = false,
-    val dataSaverStopAutoplay: Boolean = true,
+    val dataSaverStopAutoplay: Boolean = false,
     val blockPopups: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
     val javaScriptEnabled: Boolean = true,
@@ -359,4 +359,7 @@ data class NovaSettings(
             .mapNotNull { name -> runCatching { ToolbarAction.valueOf(name.trim()) }.getOrNull() }
         return if (parsed.isEmpty()) DEFAULT_TOOLBAR_BUTTONS else parsed
     }
+
+    fun webSettingsKey(): String =
+        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled"
 }

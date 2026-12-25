@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.http.SslError
 import android.os.Message
+import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.view.View
@@ -45,6 +46,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Manages live WebView instances per tab with strict security defaults:
@@ -98,6 +100,11 @@ class WebViewManager(
     private val incognitoProfiles = ConcurrentHashMap<String, String>()
     // Thread-safe snapshots read on Chromium's background thread inside shouldInterceptRequest.
     private val currentPageUrls = ConcurrentHashMap<String, String>()
+    private val lastAppliedSettingsKey = ConcurrentHashMap<String, String>()
+    private val lastInjectedUrl = ConcurrentHashMap<String, String>()
+    private val pageStartTimesMs = ConcurrentHashMap<String, Long>()
+    private val blockedCountsByTab = ConcurrentHashMap<String, AtomicInteger>()
+    private val blockedDomainsByTab = ConcurrentHashMap<String, MutableSet<String>>()
     @Volatile private var currentAdBlockEnabled: Boolean = true
     @Volatile private var currentSettings: NovaSettings = NovaSettings()
 
@@ -133,11 +140,34 @@ class WebViewManager(
         }
 
         val wv = object : WebView(context) {
+            private var accumDy = 0
+            private var lastReportedDown: Boolean? = null
+
             override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
                 super.onScrollChanged(l, t, oldl, oldt)
-                runCatching { callbacks.onScrollDelta(t - oldt) }
+                val dy = t - oldt
+                if (dy == 0) return
+                // Reset accumulator on direction reversal so hiding/showing stays snappy without firing every pixel.
+                if ((dy > 0 && accumDy < 0) || (dy < 0 && accumDy > 0)) {
+                    accumDy = 0
+                }
+                accumDy += dy
+                if (accumDy >= 28 && lastReportedDown != true) {
+                    lastReportedDown = true
+                    val report = accumDy
+                    accumDy = 0
+                    callbacks.onScrollDelta(report)
+                } else if (accumDy <= -20 && lastReportedDown != false) {
+                    lastReportedDown = false
+                    val report = accumDy
+                    accumDy = 0
+                    callbacks.onScrollDelta(report)
+                }
             }
         }
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        wv.isVerticalScrollBarEnabled = true
+        wv.isHorizontalScrollBarEnabled = false
         wv.layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -169,18 +199,18 @@ class WebViewManager(
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 // CRITICAL: Runs on a Chromium background thread.
-                // NEVER call WebView methods (e.g., view.url) or update UI directly here.
-                return runCatching {
-                    if (!currentAdBlockEnabled) return@runCatching null
-                    val reqUrl = request?.url?.toString() ?: return@runCatching null
-                    val pageUrl = currentPageUrls[tabId]
-                    if (adBlocker.shouldBlock(reqUrl, pageUrl)) {
-                        runCatching { callbacks.onAdBlocked(tabId) }
-                        adBlocker.emptyBlockedResponse()
-                    } else {
-                        null
-                    }
-                }.getOrNull()
+                // NEVER call WebView methods (e.g., view.url), DB, disk, regex, or UI updates here.
+                if (!currentAdBlockEnabled || request == null) return null
+                val reqUrl = request.url?.toString() ?: return null
+                val pageUrl = currentPageUrls[tabId]
+                val blockedDomain = adBlocker.matchBlockedDomain(reqUrl, pageUrl) ?: return null
+                blockedCountsByTab.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
+                if (!isIncognito) {
+                    val set = blockedDomainsByTab.computeIfAbsent(tabId) { ConcurrentHashMap.newKeySet() }
+                    if (set.size < 25) set.add(blockedDomain)
+                }
+                runCatching { callbacks.onAdBlocked(tabId) }
+                return adBlocker.emptyBlockedResponse()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -239,6 +269,10 @@ class WebViewManager(
                 runCatching {
                     val safeUrl = url.orEmpty()
                     if (safeUrl.isNotBlank()) currentPageUrls[tabId] = safeUrl
+                    pageStartTimesMs[tabId] = SystemClock.elapsedRealtime()
+                    blockedCountsByTab[tabId]?.set(0)
+                    blockedDomainsByTab[tabId]?.clear()
+                    lastInjectedUrl.remove(tabId)
                     callbacks.onPageStarted(tabId, safeUrl)
                     view?.let { callbacks.onNavStateChanged(tabId, it.canGoBack(), it.canGoForward()) }
                 }
@@ -249,35 +283,56 @@ class WebViewManager(
                 runCatching {
                     val safeUrl = url.orEmpty()
                     if (safeUrl.isNotBlank()) currentPageUrls[tabId] = safeUrl
+                    val startMs = pageStartTimesMs.remove(tabId)
+                    if (startMs != null && safeUrl.startsWith("http")) {
+                        val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+                        val blockedCount = blockedCountsByTab[tabId]?.getAndSet(0) ?: 0
+                        val blockedDomains = blockedDomainsByTab[tabId]?.let { set ->
+                            val snap = set.toList()
+                            set.clear()
+                            snap
+                        }.orEmpty()
+                        DevLogger.logPageLoadMetrics(
+                            pageUrl = safeUrl,
+                            loadTimeMs = elapsedMs,
+                            blockedCount = blockedCount,
+                            blockedDomains = blockedDomains,
+                            isIncognito = isIncognito
+                        )
+                    }
                     val activeSettings = currentSettings
                     val title = runCatching { view?.title.orEmpty() }.getOrDefault("").ifBlank { UrlUtils.displayHost(safeUrl) }
                     callbacks.onPageFinished(tabId, safeUrl, title)
                     val host = UrlUtils.extractHost(safeUrl).orEmpty()
                     view?.let { w ->
                         runCatching { callbacks.onNavStateChanged(tabId, w.canGoBack(), w.canGoForward()) }
-                        if (activeSettings.javaScriptEnabled && UrlUtils.isSafeNavigableUrl(safeUrl)) {
-                            // 1. User scripts
+                        if (activeSettings.javaScriptEnabled &&
+                            UrlUtils.isSafeNavigableUrl(safeUrl) &&
+                            lastInjectedUrl.put(tabId, safeUrl) != safeUrl
+                        ) {
+                            // 1. User scripts (each guarded to run once per document)
                             if (activeSettings.userScriptsEnabled) {
                                 runCatching { callbacks.getScriptsForUrl(safeUrl) }.getOrDefault(emptyList()).forEach { script ->
                                     val code = script.scriptCode
                                     if (code.isNotBlank()) {
-                                        val wrapped = "(function(){'use strict';try{$code}catch(e){console.warn('NovaScript:',e);}})();"
+                                        val guard = "__novaUs_${script.id}"
+                                        val wrapped = "(function(){if(window.$guard)return;window.$guard=1;'use strict';try{$code}catch(e){}})();"
                                         safeEvalJs(w, wrapped)
                                     }
                                 }
                             }
-                            // 2. Cookie consent banner hiding
+                            // 2. Cookie consent banner hiding (CSS-only, guarded once)
                             if (activeSettings.cookieBannerHidingEnabled) {
                                 safeEvalJs(w, COOKIE_BANNER_HIDE_JS)
                             }
-                            // 3. Per-site saved blocked elements
+                            // 3. Per-site saved blocked elements (CSS-only)
                             if (host.isNotBlank()) {
                                 val blocked = runCatching { callbacks.getBlockedElementsForHost(host) }.getOrDefault(emptyList())
                                 if (blocked.isNotEmpty()) {
                                     runCatching { injectBlockedElementSelectors(w, blocked.map { it.cssSelector }) }
                                 }
                             }
-                            // 4. Data Saver autoplay guard
+                            // 4. Data Saver autoplay guard (only when explicitly enabled by user)
                             if (activeSettings.dataSaverStopAutoplay) {
                                 safeEvalJs(
                                     w,
@@ -290,7 +345,7 @@ class WebViewManager(
                             if (!isIncognito && CryptoHelper.extractExactHttpsOrigin(safeUrl) != null) {
                                 safeEvalJs(w, PASSWORD_CAPTURE_JS)
                             }
-                            // 7. Approximate site data usage reporter
+                            // 7. Deferred site data usage reporter (never blocks load/scroll)
                             safeEvalJs(w, DATA_USAGE_JS)
                         }
                     }
@@ -351,6 +406,11 @@ class WebViewManager(
                 )
                 webViews.remove(tabId)
                 currentPageUrls.remove(tabId)
+                lastAppliedSettingsKey.remove(tabId)
+                lastInjectedUrl.remove(tabId)
+                pageStartTimesMs.remove(tabId)
+                blockedCountsByTab.remove(tabId)
+                blockedDomainsByTab.remove(tabId)
                 val profileToDelete = incognitoProfiles.remove(tabId)
                 runCatching {
                     view?.stopLoading()
@@ -512,6 +572,7 @@ class WebViewManager(
         }
 
         webViews[tabId] = wv
+        lastAppliedSettingsKey[tabId] = "${settings.webSettingsKey()}|$isIncognito"
         return wv
     }
 
@@ -519,19 +580,25 @@ class WebViewManager(
     fun applySettings(webView: WebView, settings: NovaSettings, isIncognito: Boolean) {
         currentSettings = settings
         currentAdBlockEnabled = settings.adBlockEnabled
+        val key = "${settings.webSettingsKey()}|$isIncognito"
+        val tabKey = webViews.entries.firstOrNull { it.value === webView }?.key
+        if (tabKey != null && lastAppliedSettingsKey[tabKey] == key) {
+            return
+        }
         runCatching {
             val ws = webView.settings
             ws.javaScriptEnabled = settings.javaScriptEnabled
-            ws.domStorageEnabled = !isIncognito || isMultiProfileSupported
+            ws.domStorageEnabled = true
             @Suppress("DEPRECATION")
-            ws.databaseEnabled = !isIncognito
+            ws.databaseEnabled = !isIncognito || isMultiProfileSupported
             ws.allowFileAccess = false
             ws.allowContentAccess = false
             @Suppress("DEPRECATION")
             ws.allowFileAccessFromFileURLs = false
             @Suppress("DEPRECATION")
             ws.allowUniversalAccessFromFileURLs = false
-            ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // Compatibility mode lets HTTPS pages render legitimate HTTP images/media without blocking them.
+            ws.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             ws.loadsImagesAutomatically = !settings.dataSaverBlockImages
             ws.blockNetworkImage = settings.dataSaverBlockImages
             ws.mediaPlaybackRequiresUserGesture = settings.dataSaverStopAutoplay
@@ -542,7 +609,12 @@ class WebViewManager(
             ws.setSupportZoom(true)
             ws.loadWithOverviewMode = true
             ws.useWideViewPort = true
-            ws.cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            ws.layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
+            ws.cacheMode = if (isIncognito && !isMultiProfileSupported) {
+                WebSettings.LOAD_NO_CACHE
+            } else {
+                WebSettings.LOAD_DEFAULT
+            }
             @Suppress("DEPRECATION")
             ws.setGeolocationEnabled(true)
             @Suppress("DEPRECATION")
@@ -566,10 +638,15 @@ class WebViewManager(
             if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) }.getOrDefault(false)) {
                 runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, settings.forceDarkWebsites) }
             }
+            if (tabKey != null) {
+                lastAppliedSettingsKey[tabKey] = key
+            }
         }
     }
 
     fun getWebView(tabId: String): WebView? = webViews[tabId]
+
+    fun liveTabIds(): Set<String> = webViews.keys.toSet()
 
     // --- Turn 2 Engine Helpers ---
 
@@ -701,6 +778,11 @@ class WebViewManager(
     fun destroyTab(tabId: String, isIncognito: Boolean) {
         val wv = webViews.remove(tabId)
         currentPageUrls.remove(tabId)
+        lastAppliedSettingsKey.remove(tabId)
+        lastInjectedUrl.remove(tabId)
+        pageStartTimesMs.remove(tabId)
+        blockedCountsByTab.remove(tabId)
+        blockedDomainsByTab.remove(tabId)
         val profileName = incognitoProfiles.remove(tabId)
         runCatching {
             if (isIncognito) {
@@ -833,19 +915,26 @@ class WebViewManager(
     private fun injectMediaEnhancer(wv: WebView, defaultSpeed: Float) {
         val js = """
             (function(){
+              if(window.__novaMediaInit) return;
+              window.__novaMediaInit = true;
               var defSpeed = ${defaultSpeed.coerceIn(0.5f, 3.0f)};
+              function reportAudio(){
+                var anyPlaying = false;
+                var list = document.getElementsByTagName('video');
+                for(var i = 0; i < list.length; i++){ if(!list[i].paused && !list[i].ended){ anyPlaying = true; break; } }
+                if(!anyPlaying){
+                  var alist = document.getElementsByTagName('audio');
+                  for(var j = 0; j < alist.length; j++){ if(!alist[j].paused && !alist[j].ended){ anyPlaying = true; break; } }
+                }
+                console.log('$MARKER_AUDIO' + JSON.stringify({playing:anyPlaying}));
+              }
               function bindMedia(m){
-                if(m.__novaBound) return;
+                if(!m || m.__novaBound) return;
                 m.__novaBound = true;
                 try { if(defSpeed !== 1) m.playbackRate = defSpeed; } catch(e){}
-                function report(){
-                  var anyPlaying = false;
-                  document.querySelectorAll('video,audio').forEach(function(x){ if(!x.paused && !x.ended) anyPlaying = true; });
-                  console.log('$MARKER_AUDIO' + JSON.stringify({playing:anyPlaying}));
-                }
-                m.addEventListener('play', report);
-                m.addEventListener('pause', report);
-                m.addEventListener('ended', report);
+                m.addEventListener('play', reportAudio, {passive:true});
+                m.addEventListener('pause', reportAudio, {passive:true});
+                m.addEventListener('ended', reportAudio, {passive:true});
                 if(m.tagName === 'VIDEO'){
                   var lastTap = 0;
                   m.addEventListener('touchend', function(ev){
@@ -864,17 +953,58 @@ class WebViewManager(
                   }, {passive:true});
                 }
               }
-              document.querySelectorAll('video,audio').forEach(bindMedia);
-              if(!window.__novaMediaObs){
-                window.__novaMediaObs = new MutationObserver(function(){
-                  document.querySelectorAll('video,audio').forEach(bindMedia);
+              function scanExisting(){
+                var vs = document.getElementsByTagName('video');
+                for(var i = 0; i < vs.length; i++) bindMedia(vs[i]);
+                var aus = document.getElementsByTagName('audio');
+                for(var j = 0; j < aus.length; j++) bindMedia(aus[j]);
+              }
+              scanExisting();
+              var pending = [];
+              var timer = null;
+              function flushPending(){
+                timer = null;
+                var batch = pending;
+                pending = [];
+                for(var i = 0; i < batch.length; i++){
+                  var n = batch[i];
+                  if(!n || n.nodeType !== 1) continue;
+                  var t = n.tagName;
+                  if(t === 'VIDEO' || t === 'AUDIO'){
+                    bindMedia(n);
+                  } else if(n.getElementsByTagName){
+                    var nv = n.getElementsByTagName('video');
+                    for(var a = 0; a < nv.length; a++) bindMedia(nv[a]);
+                    var na = n.getElementsByTagName('audio');
+                    for(var b = 0; b < na.length; b++) bindMedia(na[b]);
+                  }
+                }
+              }
+              if(document.body && typeof MutationObserver !== 'undefined'){
+                var obs = new MutationObserver(function(muts){
+                  for(var i = 0; i < muts.length; i++){
+                    var added = muts[i].addedNodes;
+                    if(!added) continue;
+                    for(var j = 0; j < added.length; j++){
+                      var node = added[j];
+                      if(node.nodeType === 1 && pending.length < 40){
+                        var tn = node.tagName;
+                        if(tn === 'VIDEO' || tn === 'AUDIO' || (node.childElementCount && node.childElementCount > 0)){
+                          pending.push(node);
+                        }
+                      }
+                    }
+                  }
+                  if(pending.length > 0 && !timer){
+                    timer = setTimeout(flushPending, 600);
+                  }
                 });
-                if(document.body) window.__novaMediaObs.observe(document.body, {childList:true, subtree:true});
+                obs.observe(document.body, {childList:true, subtree:true});
               }
             })();
         """.trimIndent()
-        wv.evaluateJavascript(js, null)
-        wv.evaluateJavascript(MEDIA_SCAN_JS, null)
+        safeEvalJs(wv, js)
+        safeEvalJs(wv, "setTimeout(function(){$MEDIA_SCAN_JS}, 800);")
     }
 
     fun destroyAll() {
@@ -1002,21 +1132,25 @@ class WebViewManager(
 
         private val DATA_USAGE_JS = """
             (function(){
-              try {
-                var entries = performance.getEntriesByType('resource') || [];
-                var bytes = 0;
-                for(var i = 0; i < entries.length; i++){
-                  var e = entries[i];
-                  bytes += (e.transferSize || e.encodedBodySize || e.decodedBodySize || 12000);
-                }
-                var nav = performance.getEntriesByType('navigation') || [];
-                if(nav.length > 0){
-                  bytes += (nav[0].transferSize || nav[0].encodedBodySize || 35000);
-                }
-                if(bytes > 0){
-                  console.log('$MARKER_BYTES' + JSON.stringify({bytes: Math.round(bytes), reqs: entries.length + 1}));
-                }
-              } catch(e){}
+              if(window.__novaBytesSent) return;
+              window.__novaBytesSent = true;
+              setTimeout(function(){
+                try {
+                  var entries = performance.getEntriesByType('resource') || [];
+                  var bytes = 0;
+                  for(var i = 0; i < entries.length; i++){
+                    var e = entries[i];
+                    bytes += (e.transferSize || e.encodedBodySize || e.decodedBodySize || 12000);
+                  }
+                  var nav = performance.getEntriesByType('navigation') || [];
+                  if(nav.length > 0){
+                    bytes += (nav[0].transferSize || nav[0].encodedBodySize || 35000);
+                  }
+                  if(bytes > 0){
+                    console.log('$MARKER_BYTES' + JSON.stringify({bytes: Math.round(bytes), reqs: entries.length + 1}));
+                  }
+                } catch(e){}
+              }, 1200);
             })();
         """.trimIndent()
     }

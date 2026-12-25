@@ -33,8 +33,6 @@ class ProxyManager(val localProxyServer: LocalProxyServer) {
     fun applySettings(settings: NovaSettings, onApplied: (String?) -> Unit = {}) {
         val shouldProxy = localProxyServer.shouldBeActive(settings)
 
-        // Avoid waking up Android System WebView / Chromium on startup when no proxy or DoH is active
-        // and no previous override needs clearing.
         if (!shouldProxy && !overrideApplied) {
             runCatching { localProxyServer.updateConfig(settings) }
             onApplied(null)
@@ -47,6 +45,7 @@ class ProxyManager(val localProxyServer: LocalProxyServer) {
         _supported.value = isSupported
         if (!isSupported) {
             runCatching { localProxyServer.stop() }
+            overrideApplied = false
             if (shouldProxy) {
                 val msg = "WebView ProxyController override is not supported on this device's System WebView."
                 DevLogger.warn("Proxy", msg)
@@ -57,39 +56,8 @@ class ProxyManager(val localProxyServer: LocalProxyServer) {
             return
         }
 
-        val cfgError = runCatching {
-            localProxyServer.updateConfig(settings)
-        }.exceptionOrNull()
-        if (cfgError != null && shouldProxy) {
-            val msg = "Local proxy failed to start: ${cfgError.message ?: "unknown error"}"
-            DevLogger.error("Proxy", msg, throwable = cfgError)
-            onApplied(msg)
-            return
-        }
-
-        if (shouldProxy) {
-            val port = localProxyServer.listenPort
-            if (port !in 1..65535) {
-                val msg = "Local proxy did not bind a valid port."
-                DevLogger.error("Proxy", msg)
-                onApplied(msg)
-                return
-            }
-            runCatching {
-                val proxyConfig = ProxyConfig.Builder()
-                    // No .addDirect() fallback: fail closed when local proxy cannot reach DoH or upstream proxy.
-                    .addProxyRule("http://127.0.0.1:$port")
-                    .build()
-                ProxyController.getInstance().setProxyOverride(proxyConfig, executor) {
-                    overrideApplied = true
-                    onApplied(null)
-                }
-            }.onFailure { err ->
-                val msg = "Failed to apply proxy override: ${err.message ?: "unsupported WebView"}"
-                DevLogger.error("Proxy", msg, throwable = err)
-                onApplied(msg)
-            }
-        } else {
+        if (!shouldProxy) {
+            runCatching { localProxyServer.updateConfig(settings) }
             runCatching {
                 ProxyController.getInstance().clearProxyOverride(executor) {
                     overrideApplied = false
@@ -99,6 +67,39 @@ class ProxyManager(val localProxyServer: LocalProxyServer) {
                 overrideApplied = false
                 onApplied(null)
             }
+            return
+        }
+
+        val cfgError = runCatching {
+            localProxyServer.updateConfig(settings)
+        }.exceptionOrNull()
+        if (cfgError != null) {
+            val msg = "Local proxy failed to start: ${cfgError.message ?: "unknown error"}"
+            DevLogger.error("Proxy", msg, throwable = cfgError)
+            onApplied(msg)
+            return
+        }
+
+        val port = localProxyServer.listenPort
+        if (port !in 1..65535) {
+            val msg = "Local proxy did not bind a valid port."
+            DevLogger.error("Proxy", msg)
+            onApplied(msg)
+            return
+        }
+        runCatching {
+            val proxyConfig = ProxyConfig.Builder()
+                // No .addDirect() fallback: fail closed when local proxy cannot reach DoH or upstream proxy.
+                .addProxyRule("http://127.0.0.1:$port")
+                .build()
+            ProxyController.getInstance().setProxyOverride(proxyConfig, executor) {
+                overrideApplied = true
+                onApplied(null)
+            }
+        }.onFailure { err ->
+            val msg = "Failed to apply proxy override: ${err.message ?: "unsupported WebView"}"
+            DevLogger.error("Proxy", msg, throwable = err)
+            onApplied(msg)
         }
     }
 }

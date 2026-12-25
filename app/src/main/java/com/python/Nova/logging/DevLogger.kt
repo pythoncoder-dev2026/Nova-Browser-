@@ -14,8 +14,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -82,10 +85,19 @@ object DevLogger {
 
     private val enabled = AtomicBoolean(false)
     private val fileLock = Any()
+    private val pendingQueue = ConcurrentLinkedQueue<String>()
+    private val pendingCount = AtomicInteger(0)
+    private val flushScheduled = AtomicBoolean(false)
     @Volatile private var appContext: Context? = null
 
-    private val writerExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "NovaDevLogWriter").apply { isDaemon = true }
+    private const val BATCH_FLUSH_COUNT = 20
+    private const val BATCH_FLUSH_DELAY_MS = 2_000L
+
+    private val writerExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "NovaDevLogWriter").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
     }
 
     fun init(context: Context) {
@@ -112,6 +124,8 @@ object DevLogger {
         }
         if (isEnabled && !prev) {
             info("DevLogger", "Developer logging enabled")
+        } else if (!isEnabled && prev) {
+            flushPendingSync(ctx)
         }
     }
 
@@ -198,14 +212,41 @@ object DevLogger {
     }
 
     /**
-     * Synchronously persists a fatal crash report + stack trace so nothing is lost on process kill.
+     * Records page load duration and blocked request count (domains only; never incognito).
+     */
+    fun logPageLoadMetrics(
+        pageUrl: String?,
+        loadTimeMs: Long,
+        blockedCount: Int,
+        blockedDomains: Collection<String>,
+        isIncognito: Boolean
+    ) {
+        if (!enabled.get() || isIncognito) return
+        val domain = extractDomainOnly(pageUrl) ?: return
+        val safeDomains = blockedDomains
+            .asSequence()
+            .mapNotNull { d -> d.trim().lowercase().takeIf { it.isNotEmpty() && !it.contains("/") } }
+            .distinct()
+            .take(15)
+            .joinToString(",")
+        val msg = if (blockedCount > 0 && safeDomains.isNotEmpty()) {
+            "domain=$domain loadMs=$loadTimeMs blocked=$blockedCount blockedDomains=[$safeDomains]"
+        } else {
+            "domain=$domain loadMs=$loadTimeMs blocked=$blockedCount"
+        }
+        enqueue(LogLevel.INFO, "PageLoad", msg, null, false, null)
+    }
+
+    /**
+     * Synchronously flushes pending entries and persists a fatal crash report + stack trace.
      */
     fun logCrashSync(sanitizedReport: String, isIncognito: Boolean = false) {
         if (!enabled.get() || isIncognito) return
         val ctx = appContext ?: return
         runCatching {
+            flushPendingSync(ctx)
             val line = formatLine(LogLevel.CRASH, "Crash", sanitize(sanitizedReport))
-            writeLineSync(ctx, line)
+            writeBatchSync(ctx, line)
         }
     }
 
@@ -227,12 +268,36 @@ object DevLogger {
         }.orEmpty()
         val safeMsg = sanitize(message + domainSuffix + stackSuffix)
         val line = formatLine(level, tag.take(32), safeMsg)
-        runCatching {
-            writerExecutor.submit {
-                if (enabled.get()) {
-                    runCatching { writeLineSync(ctx, line) }
-                }
+        pendingQueue.offer(line)
+        val count = pendingCount.incrementAndGet()
+        if (count >= BATCH_FLUSH_COUNT) {
+            if (flushScheduled.compareAndSet(false, true)) {
+                runCatching {
+                    writerExecutor.execute {
+                        flushScheduled.set(false)
+                        flushPendingSync(ctx)
+                    }
+                }.onFailure { flushScheduled.set(false) }
             }
+        } else if (flushScheduled.compareAndSet(false, true)) {
+            runCatching {
+                writerExecutor.schedule({
+                    flushScheduled.set(false)
+                    flushPendingSync(ctx)
+                }, BATCH_FLUSH_DELAY_MS, TimeUnit.MILLISECONDS)
+            }.onFailure { flushScheduled.set(false) }
+        }
+    }
+
+    private fun flushPendingSync(context: Context) {
+        val batch = StringBuilder()
+        while (true) {
+            val line = pendingQueue.poll() ?: break
+            pendingCount.decrementAndGet()
+            batch.append(line)
+        }
+        if (batch.isNotEmpty()) {
+            runCatching { writeBatchSync(context, batch.toString()) }
         }
     }
 
@@ -243,12 +308,12 @@ object DevLogger {
         return "[${fmt.format(Date())}] [${level.label}] [$tag] $message\n"
     }
 
-    private fun writeLineSync(context: Context, line: String) {
+    private fun writeBatchSync(context: Context, text: String) {
         synchronized(fileLock) {
             val dir = File(context.filesDir, LOG_DIR_NAME)
             if (!dir.exists()) dir.mkdirs()
             val active = File(dir, ACTIVE_LOG_FILE)
-            val bytes = line.toByteArray(Charsets.UTF_8)
+            val bytes = text.toByteArray(Charsets.UTF_8)
 
             // Rotate before exceeding 512 KB active file (512 KB active + 512 KB archive = 1 MB max).
             if (active.exists() && active.length() + bytes.size > MAX_FILE_BYTES) {
@@ -260,10 +325,10 @@ object DevLogger {
             }
 
             if (bytes.size > MAX_FILE_BYTES) {
-                val trimmed = line.take((MAX_FILE_BYTES - 1024).toInt()) + "\n...[truncated]\n"
+                val trimmed = text.take((MAX_FILE_BYTES - 1024).toInt()) + "\n...[truncated]\n"
                 active.appendText(trimmed, Charsets.UTF_8)
             } else {
-                active.appendText(line, Charsets.UTF_8)
+                active.appendText(text, Charsets.UTF_8)
             }
         }
     }
@@ -288,6 +353,7 @@ object DevLogger {
     }
 
     fun getTotalLogBytes(context: Context): Long {
+        flushPendingSync(context.applicationContext)
         synchronized(fileLock) {
             val dir = File(context.applicationContext.filesDir, LOG_DIR_NAME)
             if (!dir.exists()) return 0L
@@ -343,6 +409,7 @@ object DevLogger {
     }
 
     fun readRawText(context: Context): String {
+        flushPendingSync(context.applicationContext)
         synchronized(fileLock) {
             val dir = File(context.applicationContext.filesDir, LOG_DIR_NAME)
             if (!dir.exists()) return ""
@@ -377,6 +444,9 @@ object DevLogger {
     }
 
     fun clearLogs(context: Context) {
+        while (pendingQueue.poll() != null) {
+            pendingCount.decrementAndGet()
+        }
         synchronized(fileLock) {
             val dir = File(context.applicationContext.filesDir, LOG_DIR_NAME)
             if (dir.exists()) {

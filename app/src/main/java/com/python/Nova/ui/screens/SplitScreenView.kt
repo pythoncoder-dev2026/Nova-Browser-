@@ -265,6 +265,7 @@ private fun SplitPane(
         AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {
+                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                     settings.javaScriptEnabled = javaScriptEnabled
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
@@ -277,7 +278,10 @@ private fun SplitPane(
                     settings.savePassword = false
                     @Suppress("DEPRECATION")
                     settings.saveFormData = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
                     if (runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.SAFE_BROWSING_ENABLE) }.getOrDefault(false)) {
                         runCatching { androidx.webkit.WebSettingsCompat.setSafeBrowsingEnabled(settings, true) }
                     }

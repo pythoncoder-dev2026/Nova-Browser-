@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -292,6 +293,7 @@ fun DownloadsScreen(
 fun OfflinePagesScreen(
     pages: List<OfflinePageEntity>,
     onOpenPage: (OfflinePageEntity) -> Unit,
+    onSharePage: (OfflinePageEntity) -> Unit = {},
     onDeletePage: (OfflinePageEntity) -> Unit,
     onBack: () -> Unit
 ) {
@@ -299,7 +301,7 @@ fun OfflinePagesScreen(
         topBar = {
             SubScreenScaffoldHeader(
                 title = "Offline Pages",
-                subtitle = "${pages.size} saved web archives",
+                subtitle = "${pages.size} saved web pages",
                 onBack = onBack
             )
         }
@@ -309,7 +311,7 @@ fun OfflinePagesScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Outlined.OfflinePin, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("No offline pages saved", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Use Page Tools -> Save Offline on any website.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Open Menu → Download webpage to save any page.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
@@ -319,6 +321,7 @@ fun OfflinePagesScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(pages, key = { it.id }) { page ->
+                    val formatLabel = com.python.Nova.download.WebpageDownloader.detectFormat(page.filePath).ext.uppercase()
                     Card(
                         onClick = { onOpenPage(page) },
                         shape = RoundedCornerShape(16.dp),
@@ -332,7 +335,26 @@ fun OfflinePagesScreen(
                             Icon(Icons.Outlined.OfflinePin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(page.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        page.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = formatLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     "${UrlUtils.displayHost(page.url)} • ${UrlUtils.formatBytes(page.sizeBytes)}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -341,7 +363,16 @@ fun OfflinePagesScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { onDeletePage(page) }) {
+                            IconButton(
+                                onClick = { onSharePage(page) },
+                                modifier = Modifier.testTag("offline_share_${page.id}")
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = "Share offline page", modifier = Modifier.size(19.dp))
+                            }
+                            IconButton(
+                                onClick = { onDeletePage(page) },
+                                modifier = Modifier.testTag("offline_delete_${page.id}")
+                            ) {
                                 Icon(Icons.Outlined.Delete, contentDescription = "Delete offline page", modifier = Modifier.size(19.dp))
                             }
                         }

@@ -107,7 +107,7 @@ class NovaPreferences(private val context: Context) {
             adBlockEnabled = p[Keys.AD_BLOCK_ENABLED] ?: true,
             totalBlockedAds = p[Keys.TOTAL_BLOCKED_ADS] ?: 0L,
             dataSaverBlockImages = p[Keys.DATA_SAVER_IMAGES] ?: false,
-            dataSaverStopAutoplay = p[Keys.DATA_SAVER_AUTOPLAY] ?: true,
+            dataSaverStopAutoplay = p[Keys.DATA_SAVER_AUTOPLAY] ?: false,
             blockPopups = p[Keys.BLOCK_POPUPS] ?: true,
             blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
             javaScriptEnabled = p[Keys.JS_ENABLED] ?: true,
