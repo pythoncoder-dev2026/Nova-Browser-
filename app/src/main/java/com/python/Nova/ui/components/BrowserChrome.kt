@@ -435,7 +435,6 @@ fun NovaTopBar(
 
 @Composable
 fun NovaBottomBar(
-    visible: Boolean,
     actions: List<ToolbarAction>,
     tabCount: Int,
     canGoBack: Boolean,
@@ -444,22 +443,18 @@ fun NovaBottomBar(
     isHome: Boolean,
     autoScrollActive: Boolean,
     blueLightActive: Boolean,
-    onActionClick: (ToolbarAction) -> Unit
+    onActionClick: (ToolbarAction) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val strings = LocalNovaStrings.current
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier.fillMaxWidth()
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            shadowElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.navigationBarsPadding()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), thickness = 0.5.dp)
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), thickness = 0.5.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -534,7 +529,6 @@ fun NovaBottomBar(
                 }
             }
         }
-    }
 }
 
 @Composable

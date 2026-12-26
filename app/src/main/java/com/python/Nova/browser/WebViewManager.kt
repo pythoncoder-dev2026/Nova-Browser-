@@ -80,7 +80,6 @@ class WebViewManager(
         val onHideCustomView: () -> Unit,
         val onPermissionRequest: (PermissionRequest) -> Unit,
         val onGeolocationPrompt: (origin: String, callback: GeolocationPermissions.Callback) -> Unit,
-        val onScrollDelta: (dy: Int) -> Unit,
         val getEffectiveUserAgent: (url: String, isDesktop: Boolean) -> String,
         val getScriptsForUrl: (url: String) -> List<UserScriptEntity>,
         val onOpenExternalScheme: (url: String) -> Unit,
@@ -139,33 +138,11 @@ class WebViewManager(
             return existing
         }
 
-        val wv = object : WebView(context) {
-            private var accumDy = 0
-            private var lastReportedDown: Boolean? = null
-
-            override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-                super.onScrollChanged(l, t, oldl, oldt)
-                val dy = t - oldt
-                if (dy == 0) return
-                // Reset accumulator on direction reversal so hiding/showing stays snappy without firing every pixel.
-                if ((dy > 0 && accumDy < 0) || (dy < 0 && accumDy > 0)) {
-                    accumDy = 0
-                }
-                accumDy += dy
-                if (accumDy >= 28 && lastReportedDown != true) {
-                    lastReportedDown = true
-                    val report = accumDy
-                    accumDy = 0
-                    callbacks.onScrollDelta(report)
-                } else if (accumDy <= -20 && lastReportedDown != false) {
-                    lastReportedDown = false
-                    val report = accumDy
-                    accumDy = 0
-                    callbacks.onScrollDelta(report)
-                }
-            }
-        }
-        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        val wv = WebView(context)
+        // Keep window hardware acceleration enabled without forcing an extra offscreen GPU FBO or software layer.
+        wv.setLayerType(View.LAYER_TYPE_NONE, null)
+        wv.isNestedScrollingEnabled = true
+        wv.overScrollMode = View.OVER_SCROLL_ALWAYS
         wv.isVerticalScrollBarEnabled = true
         wv.isHorizontalScrollBarEnabled = false
         wv.layoutParams = ViewGroup.LayoutParams(
@@ -960,47 +937,16 @@ class WebViewManager(
                 for(var j = 0; j < aus.length; j++) bindMedia(aus[j]);
               }
               scanExisting();
-              var pending = [];
-              var timer = null;
-              function flushPending(){
-                timer = null;
-                var batch = pending;
-                pending = [];
-                for(var i = 0; i < batch.length; i++){
-                  var n = batch[i];
-                  if(!n || n.nodeType !== 1) continue;
-                  var t = n.tagName;
-                  if(t === 'VIDEO' || t === 'AUDIO'){
-                    bindMedia(n);
-                  } else if(n.getElementsByTagName){
-                    var nv = n.getElementsByTagName('video');
-                    for(var a = 0; a < nv.length; a++) bindMedia(nv[a]);
-                    var na = n.getElementsByTagName('audio');
-                    for(var b = 0; b < na.length; b++) bindMedia(na[b]);
-                  }
+              // Avoid continuous MutationObserver overhead during scrolling: bind lazy media on passive play capture + two light scans.
+              document.addEventListener('play', function(ev){
+                var t = ev && ev.target;
+                if(t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO')){
+                  bindMedia(t);
+                  reportAudio();
                 }
-              }
-              if(document.body && typeof MutationObserver !== 'undefined'){
-                var obs = new MutationObserver(function(muts){
-                  for(var i = 0; i < muts.length; i++){
-                    var added = muts[i].addedNodes;
-                    if(!added) continue;
-                    for(var j = 0; j < added.length; j++){
-                      var node = added[j];
-                      if(node.nodeType === 1 && pending.length < 40){
-                        var tn = node.tagName;
-                        if(tn === 'VIDEO' || tn === 'AUDIO' || (node.childElementCount && node.childElementCount > 0)){
-                          pending.push(node);
-                        }
-                      }
-                    }
-                  }
-                  if(pending.length > 0 && !timer){
-                    timer = setTimeout(flushPending, 600);
-                  }
-                });
-                obs.observe(document.body, {childList:true, subtree:true});
-              }
+              }, {capture:true, passive:true});
+              setTimeout(scanExisting, 1500);
+              setTimeout(scanExisting, 4500);
             })();
         """.trimIndent()
         safeEvalJs(wv, js)
@@ -1122,11 +1068,11 @@ class WebViewManager(
                 var user = form.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[type="text"]');
                 console.log('$MARKER_PW' + JSON.stringify({u: user ? user.value : '', p: pw.value}));
               }
-              document.addEventListener('submit', function(ev){ capture(ev.target); }, true);
+              document.addEventListener('submit', function(ev){ capture(ev.target); }, {capture:true, passive:true});
               document.addEventListener('click', function(ev){
                 var btn = ev.target && ev.target.closest ? ev.target.closest('button[type="submit"], input[type="submit"]') : null;
                 if(btn && btn.form) capture(btn.form);
-              }, true);
+              }, {capture:true, passive:true});
             })();
         """.trimIndent()
 

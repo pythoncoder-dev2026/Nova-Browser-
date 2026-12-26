@@ -134,7 +134,7 @@ class NovaPreferences(private val context: Context) {
             httpsOnlyMode = p[Keys.HTTPS_ONLY_MODE] ?: false,
             ramSaverEnabled = p[Keys.RAM_SAVER_ENABLED] ?: true,
             ramSaverTimeoutMinutes = (p[Keys.RAM_SAVER_TIMEOUT_MIN] ?: 10).coerceIn(1, 120),
-            swipeBackForwardEnabled = p[Keys.SWIPE_BACK_FORWARD] ?: true,
+            swipeBackForwardEnabled = p[Keys.SWIPE_BACK_FORWARD] ?: false,
             gestureLeftAction = runCatching { GestureShortcutAction.valueOf(p[Keys.GESTURE_LEFT_ACTION] ?: GestureShortcutAction.GO_BACK.name) }.getOrDefault(GestureShortcutAction.GO_BACK),
             gestureRightAction = runCatching { GestureShortcutAction.valueOf(p[Keys.GESTURE_RIGHT_ACTION] ?: GestureShortcutAction.GO_FORWARD.name) }.getOrDefault(GestureShortcutAction.GO_FORWARD),
             gestureLongPressAction = runCatching { GestureShortcutAction.valueOf(p[Keys.GESTURE_LONG_PRESS_ACTION] ?: GestureShortcutAction.OPEN_TABS.name) }.getOrDefault(GestureShortcutAction.OPEN_TABS),

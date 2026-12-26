@@ -92,9 +92,13 @@ import com.python.Nova.ui.screens.SourceViewerScreen
 import com.python.Nova.ui.screens.TabSwitcherScreen
 import com.python.Nova.ui.screens.UserAgentsScreen
 import com.python.Nova.ui.screens.UserScriptsScreen
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.core.content.ContextCompat
 import com.python.Nova.model.DEFAULT_TOOLBAR_BUTTONS
 import com.python.Nova.ui.components.AutoScrollBar
@@ -331,7 +335,6 @@ private fun NovaBrowserRoot(
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
-    val bottomBarVisible by viewModel.bottomBarVisible.collectAsStateWithLifecycle()
     val findInPageVisible by viewModel.findInPageVisible.collectAsStateWithLifecycle()
     val pageToolsVisible by viewModel.pageToolsVisible.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
@@ -570,7 +573,8 @@ private fun NovaBrowserRoot(
             } else {
                 ModalNavigationDrawer(
                     drawerState = drawerState,
-                    gesturesEnabled = currentScreen == BrowserScreen.BROWSER && customVideoView == null && !isInPipMode,
+                    // Left drawer opens ONLY via the 3-dot button; swipe/tap outside still closes it when open.
+                    gesturesEnabled = drawerState.isOpen,
                     drawerContent = {
                         NovaDrawerContent(
                             currentScreen = currentScreen,
@@ -637,7 +641,15 @@ private fun NovaBrowserRoot(
                         when (currentScreen) {
                             BrowserScreen.BROWSER -> {
                                 Scaffold(
-                                    snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.navigationBarsPadding()) },
+                                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                    snackbarHost = {
+                                        SnackbarHost(
+                                            snackbarHostState,
+                                            modifier = Modifier
+                                                .navigationBarsPadding()
+                                                .padding(bottom = if (!isInPipMode && customVideoView == null) 58.dp else 0.dp)
+                                        )
+                                    },
                                     topBar = {
                                         if (!isInPipMode && customVideoView == null) {
                                             Column {
@@ -681,42 +693,19 @@ private fun NovaBrowserRoot(
                                                 }
                                             }
                                         }
-                                    },
-                                    bottomBar = {
-                                        if (!isInPipMode && customVideoView == null) {
-                                            Column {
-                                                AnimatedVisibility(visible = autoScrollActive, enter = fadeIn(), exit = fadeOut()) {
-                                                    AutoScrollBar(
-                                                        speed = settings.autoScrollSpeed,
-                                                        onSpeedChange = { s ->
-                                                            scope.launch { viewModel.repo.updateSettings { it.copy(autoScrollSpeed = s) } }
-                                                        },
-                                                        onStop = { viewModel.stopAutoScroll() }
-                                                    )
-                                                }
-                                                val toolbarActions = remember(settings.customToolbarButtons) {
-                                                    settings.toolbarActions()
-                                                }
-                                                NovaBottomBar(
-                                                    visible = bottomBarVisible || activeTab.url == NOVA_HOME_URL,
-                                                    actions = toolbarActions,
-                                                    tabCount = tabs.size,
-                                                    canGoBack = activeTab.canGoBack,
-                                                    canGoForward = activeTab.canGoForward,
-                                                    isLoading = activeTab.isLoading,
-                                                    isHome = activeTab.url == NOVA_HOME_URL,
-                                                    autoScrollActive = autoScrollActive,
-                                                    blueLightActive = settings.blueLightFilterEnabled,
-                                                    onActionClick = { act ->
-                                                        ensureNotificationPermission()
-                                                        viewModel.executeToolbarAction(act)
-                                                    }
-                                                )
-                                            }
-                                        }
                                     }
                                 ) { innerPadding ->
+                                    // WebView sits inside a fixed container above the bottom bar and NEVER resizes during scroll.
+                                    val webContentModifier = if (!isInPipMode && customVideoView == null) {
+                                        Modifier
+                                            .fillMaxSize()
+                                            .navigationBarsPadding()
+                                            .padding(bottom = 52.dp)
+                                    } else {
+                                        Modifier.fillMaxSize()
+                                    }
                                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                                        Box(modifier = webContentModifier) {
                                         when {
                                             activeTab.url == NOVA_HOME_URL -> {
                                                 HomeScreen(
@@ -762,11 +751,7 @@ private fun NovaBrowserRoot(
                                                 key(activeTab.id) {
                                                     AndroidView(
                                                         factory = { ctx ->
-                                                            SwipeRefreshLayout(ctx).apply {
-                                                                setOnChildScrollUpCallback { _, _ ->
-                                                                    val child = getChildAt(0) as? android.webkit.WebView
-                                                                    child != null && (child.scrollY > 0 || child.canScrollVertically(-1))
-                                                                }
+                                                            WebViewSwipeRefreshLayout(ctx).apply {
                                                                 setOnRefreshListener {
                                                                     viewModel.reloadOrStop()
                                                                     isRefreshing = false
@@ -830,56 +815,65 @@ private fun NovaBrowserRoot(
                                             }
                                         }
 
-                                        // Edge-swipe gesture strips (left -> configurable action / back, right -> configurable action / forward)
+                                        // Optional edge-only horizontal swipe strips (OFF by default; never steal vertical or diagonal scrolls)
                                         if (settings.swipeBackForwardEnabled && !isInPipMode && customVideoView == null && activeTab.url != NOVA_HOME_URL) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomStart)
                                                     .padding(bottom = 24.dp)
-                                                    .width(22.dp)
+                                                    .width(14.dp)
                                                     .fillMaxHeight(0.55f)
-                                                    .pointerInput(settings.gestureLeftAction) {
-                                                        var totalDrag = 0f
-                                                        var fired = false
-                                                        detectHorizontalDragGestures(
-                                                            onDragStart = {
-                                                                totalDrag = 0f
-                                                                fired = false
-                                                            },
-                                                            onHorizontalDrag = { _, dragAmount ->
-                                                                totalDrag += dragAmount
-                                                                if (!fired && totalDrag > 72f) {
-                                                                    fired = true
-                                                                    viewModel.executeGestureAction(settings.gestureLeftAction)
-                                                                }
-                                                            }
-                                                        )
-                                                    }
+                                                    .edgeSwipeGesture(
+                                                        key = settings.gestureLeftAction,
+                                                        swipeRight = true,
+                                                        onTrigger = { viewModel.executeGestureAction(settings.gestureLeftAction) }
+                                                    )
                                             )
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomEnd)
                                                     .padding(bottom = 24.dp)
-                                                    .width(22.dp)
+                                                    .width(14.dp)
                                                     .fillMaxHeight(0.55f)
-                                                    .pointerInput(settings.gestureRightAction) {
-                                                        var totalDrag = 0f
-                                                        var fired = false
-                                                        detectHorizontalDragGestures(
-                                                            onDragStart = {
-                                                                totalDrag = 0f
-                                                                fired = false
-                                                            },
-                                                            onHorizontalDrag = { _, dragAmount ->
-                                                                totalDrag += dragAmount
-                                                                if (!fired && totalDrag < -72f) {
-                                                                    fired = true
-                                                                    viewModel.executeGestureAction(settings.gestureRightAction)
-                                                                }
-                                                            }
-                                                        )
-                                                    }
+                                                    .edgeSwipeGesture(
+                                                        key = settings.gestureRightAction,
+                                                        swipeRight = false,
+                                                        onTrigger = { viewModel.executeGestureAction(settings.gestureRightAction) }
+                                                    )
                                             )
+                                        }
+                                        }
+
+                                        // Fixed bottom bar: never hides, slides, or triggers WebView resize/recomposition on scroll.
+                                        if (!isInPipMode && customVideoView == null) {
+                                            val toolbarActions = remember(settings.customToolbarButtons) {
+                                                settings.toolbarActions()
+                                            }
+                                            Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                                                AnimatedVisibility(visible = autoScrollActive, enter = fadeIn(), exit = fadeOut()) {
+                                                    AutoScrollBar(
+                                                        speed = settings.autoScrollSpeed,
+                                                        onSpeedChange = { s ->
+                                                            scope.launch { viewModel.repo.updateSettings { it.copy(autoScrollSpeed = s) } }
+                                                        },
+                                                        onStop = { viewModel.stopAutoScroll() }
+                                                    )
+                                                }
+                                                NovaBottomBar(
+                                                    actions = toolbarActions,
+                                                    tabCount = tabs.size,
+                                                    canGoBack = activeTab.canGoBack,
+                                                    canGoForward = activeTab.canGoForward,
+                                                    isLoading = activeTab.isLoading,
+                                                    isHome = activeTab.url == NOVA_HOME_URL,
+                                                    autoScrollActive = autoScrollActive,
+                                                    blueLightActive = settings.blueLightFilterEnabled,
+                                                    onActionClick = { act ->
+                                                        ensureNotificationPermission()
+                                                        viewModel.executeToolbarAction(act)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1369,16 +1363,121 @@ private fun NovaBrowserRoot(
                 }
             }
 
-            // Blue light filter warm overlay (non-interactive, drawn above everything)
-            if (settings.blueLightFilterEnabled) {
+            // Blue light filter warm overlay (omitted completely with zero extra layers when disabled)
+            if (settings.blueLightFilterEnabled && settings.blueLightIntensity > 0f) {
+                val filterColor = Color(0xFFFF8A00).copy(alpha = settings.blueLightIntensity.coerceIn(0f, 0.55f))
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFFFF8A00).copy(alpha = settings.blueLightIntensity.coerceIn(0f, 0.55f)))
+                        .drawBehind { drawRect(color = filterColor) }
                 )
             }
         }
     }
+    }
+}
+
+/**
+ * SwipeRefreshLayout tuned for WebView:
+ * - Only intercepts downward drags starting when WebView is strictly at the very top (scrollY == 0 && !canScrollVertically(-1)).
+ * - Rejects normal mid-page scrolling, nested containers, slightly diagonal swipes (dx > dy * 0.5), upward scrolls, and multi-touch.
+ */
+private class WebViewSwipeRefreshLayout(context: android.content.Context) : SwipeRefreshLayout(context) {
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var gestureRejected = false
+
+    init {
+        isNestedScrollingEnabled = false
+        setOnChildScrollUpCallback { _, _ ->
+            val child = getChildAt(0) as? android.webkit.WebView
+            child != null && (child.scrollY > 0 || child.canScrollVertically(-1))
+        }
+    }
+
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val child = getChildAt(0) as? android.webkit.WebView ?: return false
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                gestureRejected = child.scrollY > 0 || child.canScrollVertically(-1)
+                return if (gestureRejected) false else super.onInterceptTouchEvent(ev)
+            }
+            android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                gestureRejected = true
+                return false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (gestureRejected || child.scrollY > 0 || child.canScrollVertically(-1)) {
+                    gestureRejected = true
+                    return false
+                }
+                val dx = kotlin.math.abs(ev.x - downX)
+                val dy = ev.y - downY
+                // Reject upward scrolls and slightly diagonal gestures so normal scrolling is never hijacked.
+                if (dy < 0f || (dy > 0f && dx > dy * 0.5f) || dx > touchSlop) {
+                    gestureRejected = true
+                    return false
+                }
+                if (dy < touchSlop * 2.5f) {
+                    return false
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                val intercept = if (gestureRejected) false else super.onInterceptTouchEvent(ev)
+                gestureRejected = false
+                return intercept
+            }
+        }
+        return if (gestureRejected) false else super.onInterceptTouchEvent(ev)
+    }
+}
+
+private fun Modifier.edgeSwipeGesture(
+    key: Any,
+    swipeRight: Boolean,
+    onTrigger: () -> Unit
+): Modifier = this.pointerInput(key) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var totalDx = 0f
+        var totalDy = 0f
+        var decidedHorizontal = false
+        var fired = false
+        val slop = viewConfiguration.touchSlop * 1.5f
+        val thresholdPx = 72f
+
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed || event.changes.count { it.pressed } > 1) break
+            val delta = change.positionChange()
+            totalDx += delta.x
+            totalDy += delta.y
+            if (!decidedHorizontal) {
+                val absDx = kotlin.math.abs(totalDx)
+                val absDy = kotlin.math.abs(totalDy)
+                // Yield immediately on vertical or slightly diagonal swipes so WebView owns scrolling.
+                if (absDy > slop * 0.5f && absDy >= absDx * 0.5f) {
+                    break
+                }
+                if (absDx > slop && absDx > absDy * 2.0f) {
+                    decidedHorizontal = true
+                }
+            }
+            if (decidedHorizontal) {
+                change.consume()
+                val reached = if (swipeRight) totalDx > thresholdPx else totalDx < -thresholdPx
+                if (!fired && reached) {
+                    fired = true
+                    onTrigger()
+                    break
+                }
+            }
+        }
     }
 }
 

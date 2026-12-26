@@ -337,7 +337,7 @@ data class NovaSettings(
     val httpsOnlyMode: Boolean = false,
     val ramSaverEnabled: Boolean = true,
     val ramSaverTimeoutMinutes: Int = 10,
-    val swipeBackForwardEnabled: Boolean = true,
+    val swipeBackForwardEnabled: Boolean = false,
     val gestureLeftAction: GestureShortcutAction = GestureShortcutAction.GO_BACK,
     val gestureRightAction: GestureShortcutAction = GestureShortcutAction.GO_FORWARD,
     val gestureLongPressAction: GestureShortcutAction = GestureShortcutAction.OPEN_TABS,

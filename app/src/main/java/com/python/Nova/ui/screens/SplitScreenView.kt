@@ -265,7 +265,10 @@ private fun SplitPane(
         AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {
-                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                    // Keep window hardware acceleration enabled without forcing an extra offscreen GPU layer or software layer.
+                    setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+                    isNestedScrollingEnabled = true
+                    overScrollMode = android.view.View.OVER_SCROLL_ALWAYS
                     settings.javaScriptEnabled = javaScriptEnabled
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false

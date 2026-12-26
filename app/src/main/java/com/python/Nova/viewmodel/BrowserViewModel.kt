@@ -141,9 +141,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _currentScreen = MutableStateFlow(BrowserScreen.BROWSER)
     val currentScreen: StateFlow<BrowserScreen> = _currentScreen.asStateFlow()
 
-    private val _bottomBarVisible = MutableStateFlow(true)
-    val bottomBarVisible: StateFlow<Boolean> = _bottomBarVisible.asStateFlow()
-
     private val _findInPageVisible = MutableStateFlow(false)
     val findInPageVisible: StateFlow<Boolean> = _findInPageVisible.asStateFlow()
 
@@ -356,7 +353,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             updateTab(tabId) {
                 it.copy(url = url, isLoading = true, progress = 10, networkError = null, rendererCrashed = false, blockedCount = 0)
             }
-            _bottomBarVisible.value = true
         },
         onPageFinished = { tabId, url, title ->
             val tab = _tabs.value.firstOrNull { it.id == tabId }
@@ -441,10 +437,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         },
         onGeolocationPrompt = { origin, callback ->
             handleGeolocationRequest(origin, callback)
-        },
-        onScrollDelta = { dy ->
-            if (dy > 18) _bottomBarVisible.value = false
-            else if (dy < -12) _bottomBarVisible.value = true
         },
         getEffectiveUserAgent = { url, isDesktop ->
             resolveUserAgentString(url, isDesktop)
@@ -666,7 +658,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             webViewManager.updateTrackedPageUrl(tabId, null)
         }
         _currentScreen.value = BrowserScreen.BROWSER
-        _bottomBarVisible.value = true
         scheduleSaveSession()
     }
 
@@ -757,7 +748,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _tabs.update { it + tab }
         _activeTabId.value = tab.id
         _currentScreen.value = BrowserScreen.BROWSER
-        _bottomBarVisible.value = true
         if (isIncognito && !webViewManager.isMultiProfileSupported) {
             showMessage("Isolated WebView Profiles aren't supported on this device's System WebView. History won't be saved, and cookies/cache clear when closed.")
         }
@@ -773,7 +763,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
         _activeTabId.value = tabId
         _currentScreen.value = BrowserScreen.BROWSER
-        _bottomBarVisible.value = true
         _detectedMedia.value = emptyList()
         updateTab(tabId) { it.copy(lastActiveAt = System.currentTimeMillis(), isSleeping = false) }
         // If tab was sleeping (RAM saver), restore its WebView transparently on tap
