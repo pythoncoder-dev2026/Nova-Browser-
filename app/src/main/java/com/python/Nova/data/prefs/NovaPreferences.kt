@@ -23,6 +23,7 @@ import com.python.Nova.model.UserAgentPreset
 import com.python.Nova.security.CryptoHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlin.math.abs
 
 private val Context.novaDataStore: DataStore<Preferences> by preferencesDataStore(name = "nova_settings")
 
@@ -89,10 +90,39 @@ class NovaPreferences(private val context: Context) {
         val PREFERRED_TRANSLATE_TARGET = stringPreferencesKey("preferred_translate_target")
         val DEV_LOGS_ENABLED = booleanPreferencesKey("dev_logs_enabled")
         val ONE_HANDED_MODE = booleanPreferencesKey("one_handed_mode")
+        val MIGRATED_WEATHER_NEW_DELHI = booleanPreferencesKey("migrated_weather_new_delhi_v1")
+        val MIGRATED_SEARCH_GOOGLE = booleanPreferencesKey("migrated_search_google_v1")
     }
 
     private fun readSettings(p: Preferences): NovaSettings {
         val defaultToolbar = DEFAULT_TOOLBAR_BUTTONS.joinToString(",") { it.name }
+        val migratedSearch = p[Keys.MIGRATED_SEARCH_GOOGLE] ?: false
+        val savedEngineName = p[Keys.SEARCH_ENGINE]
+        val resolvedEngine = when {
+            savedEngineName.isNullOrBlank() -> SearchEngine.GOOGLE
+            !migratedSearch && savedEngineName == SearchEngine.DUCKDUCKGO.name -> SearchEngine.GOOGLE
+            else -> runCatching { SearchEngine.valueOf(savedEngineName) }.getOrDefault(SearchEngine.GOOGLE)
+        }
+
+        val migratedWeather = p[Keys.MIGRATED_WEATHER_NEW_DELHI] ?: false
+        val rawCity = p[Keys.WEATHER_CITY]
+        val rawLat = p[Keys.WEATHER_LAT]
+        val rawLon = p[Keys.WEATHER_LON]
+        val isLegacySanFrancisco = (rawCity.isNullOrBlank() || rawCity.equals("San Francisco", ignoreCase = true)) &&
+            (rawLat == null || rawLon == null || (abs(rawLat - 37.7749) < 0.01 && abs(rawLon - (-122.4194)) < 0.01))
+        val resolvedCity: String
+        val resolvedLat: Double
+        val resolvedLon: Double
+        if (rawCity.isNullOrBlank() || (!migratedWeather && isLegacySanFrancisco)) {
+            resolvedCity = "New Delhi"
+            resolvedLat = 28.6139
+            resolvedLon = 77.2090
+        } else {
+            resolvedCity = rawCity
+            resolvedLat = rawLat ?: 28.6139
+            resolvedLon = rawLon ?: 77.2090
+        }
+
         return NovaSettings(
             themeMode = runCatching { ThemeMode.valueOf(p[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name) }.getOrDefault(ThemeMode.SYSTEM),
             scheduledDarkEnabled = p[Keys.SCHEDULED_DARK] ?: false,
@@ -103,7 +133,7 @@ class NovaPreferences(private val context: Context) {
             forceDarkWebsites = p[Keys.FORCE_DARK_WEB] ?: false,
             blueLightFilterEnabled = p[Keys.BLUE_LIGHT_ENABLED] ?: false,
             blueLightIntensity = p[Keys.BLUE_LIGHT_INTENSITY] ?: 0.25f,
-            searchEngine = runCatching { SearchEngine.valueOf(p[Keys.SEARCH_ENGINE] ?: SearchEngine.DUCKDUCKGO.name) }.getOrDefault(SearchEngine.DUCKDUCKGO),
+            searchEngine = resolvedEngine,
             globalUserAgentId = p[Keys.GLOBAL_UA_ID] ?: UserAgentPreset.ANDROID_DEFAULT.id,
             adBlockEnabled = p[Keys.AD_BLOCK_ENABLED] ?: true,
             totalBlockedAds = p[Keys.TOTAL_BLOCKED_ADS] ?: 0L,
@@ -115,9 +145,9 @@ class NovaPreferences(private val context: Context) {
             appLockEnabled = p[Keys.APP_LOCK] ?: false,
             privateBookmarksLocked = p[Keys.PRIVATE_BOOKMARKS_LOCK] ?: true,
             homeWallpaperUri = p[Keys.HOME_WALLPAPER_URI] ?: "",
-            weatherCity = p[Keys.WEATHER_CITY] ?: "San Francisco",
-            weatherLat = p[Keys.WEATHER_LAT] ?: 37.7749,
-            weatherLon = p[Keys.WEATHER_LON] ?: -122.4194,
+            weatherCity = resolvedCity,
+            weatherLat = resolvedLat,
+            weatherLon = resolvedLon,
             weatherEnabled = p[Keys.WEATHER_ENABLED] ?: true,
             rssEnabled = p[Keys.RSS_ENABLED] ?: true,
             dnsMode = runCatching { DnsMode.valueOf(p[Keys.DNS_MODE] ?: DnsMode.OFF.name) }.getOrDefault(DnsMode.OFF),
@@ -157,9 +187,45 @@ class NovaPreferences(private val context: Context) {
 
     val settingsFlow: Flow<NovaSettings> = context.novaDataStore.data.map { readSettings(it) }
 
+    suspend fun migrateLegacyDefaultsIfNeeded() {
+        context.novaDataStore.edit { p ->
+            if (p[Keys.MIGRATED_SEARCH_GOOGLE] != true) {
+                val savedEngine = p[Keys.SEARCH_ENGINE]
+                if (savedEngine.isNullOrBlank() || savedEngine == SearchEngine.DUCKDUCKGO.name) {
+                    p[Keys.SEARCH_ENGINE] = SearchEngine.GOOGLE.name
+                }
+                p[Keys.MIGRATED_SEARCH_GOOGLE] = true
+            }
+            if (p[Keys.MIGRATED_WEATHER_NEW_DELHI] != true) {
+                val rawCity = p[Keys.WEATHER_CITY]
+                val rawLat = p[Keys.WEATHER_LAT]
+                val rawLon = p[Keys.WEATHER_LON]
+                val isLegacySf = (rawCity.isNullOrBlank() || rawCity.equals("San Francisco", ignoreCase = true)) &&
+                    (rawLat == null || rawLon == null || (abs(rawLat - 37.7749) < 0.01 && abs(rawLon - (-122.4194)) < 0.01))
+                if (rawCity.isNullOrBlank() || isLegacySf) {
+                    p[Keys.WEATHER_CITY] = "New Delhi"
+                    p[Keys.WEATHER_LAT] = 28.6139
+                    p[Keys.WEATHER_LON] = 77.2090
+                }
+                p[Keys.MIGRATED_WEATHER_NEW_DELHI] = true
+            }
+        }
+    }
+
     suspend fun update(transform: (NovaSettings) -> NovaSettings) {
         context.novaDataStore.edit { p ->
-            val next = transform(readSettings(p))
+            val current = readSettings(p)
+            val next = transform(current)
+            if (next.searchEngine != current.searchEngine || p[Keys.SEARCH_ENGINE] == null) {
+                p[Keys.MIGRATED_SEARCH_GOOGLE] = true
+            }
+            if (next.weatherCity != current.weatherCity ||
+                next.weatherLat != current.weatherLat ||
+                next.weatherLon != current.weatherLon ||
+                p[Keys.WEATHER_CITY] == null
+            ) {
+                p[Keys.MIGRATED_WEATHER_NEW_DELHI] = true
+            }
             p[Keys.THEME_MODE] = next.themeMode.name
             p[Keys.SCHEDULED_DARK] = next.scheduledDarkEnabled
             p[Keys.DARK_START_HOUR] = next.scheduledDarkStartHour

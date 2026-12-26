@@ -2,9 +2,9 @@
     <style name="Theme.NovaBrowser" parent="android:Theme.Material.NoActionBar" />
 
     <style name="Theme.NovaBrowser.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#101238</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/nova_logo</item>
-        <item name="windowSplashScreenIconBackgroundColor">#101238</item>
+        <item name="windowSplashScreenBackground">#040A18</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/nova_logo_splash</item>
+        <item name="windowSplashScreenIconBackgroundColor">#040A18</item>
         <item name="postSplashScreenTheme">@style/Theme.NovaBrowser</item>
     </style>
 </resources>

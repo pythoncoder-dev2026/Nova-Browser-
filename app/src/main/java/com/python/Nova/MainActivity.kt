@@ -5,8 +5,10 @@ import android.app.SearchManager
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.view.Display
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -172,6 +174,7 @@ class MainActivity : FragmentActivity() {
                 }
             )
         }
+        applyPreferredHighRefreshRate()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -186,8 +189,30 @@ class MainActivity : FragmentActivity() {
         suppressAutoLockUntilMs = System.currentTimeMillis() + durationMs
     }
 
+    private fun applyPreferredHighRefreshRate() {
+        runCatching {
+            val dm = getSystemService(DisplayManager::class.java) ?: return
+            val display = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+            val currentMode = display.mode
+            val bestMode = display.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+            if (bestMode.refreshRate > 61f) {
+                val attrs = window.attributes
+                if (attrs.preferredDisplayModeId != bestMode.modeId) {
+                    attrs.preferredDisplayModeId = bestMode.modeId
+                    window.attributes = attrs
+                }
+            }
+        }
+    }
+
     override fun onPause() {
         DevLogger.info("Lifecycle", "MainActivity.onPause")
+        runCatching { viewModel.onAppPaused() }
         super.onPause()
     }
 
@@ -202,12 +227,19 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         suppressAutoLockUntilMs = 0L
+        applyPreferredHighRefreshRate()
+        runCatching { viewModel.onAppResumed() }
         DevLogger.info("Lifecycle", "MainActivity.onResume")
     }
 
     override fun onDestroy() {
         DevLogger.info("Lifecycle", "MainActivity.onDestroy")
         super.onDestroy()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { viewModel.trimInactiveTabs(aggressive = true) }
     }
 
     @Suppress("DEPRECATION")
@@ -527,7 +559,7 @@ private fun NovaBrowserRoot(
     val launchVoiceSearch: () -> Unit = {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search Nova Browser")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search ${settings.searchEngine.displayName}")
         }
         runCatching { voiceLauncher.launch(intent) }
             .onFailure { viewModel.showMessage("Voice search is unavailable on this device.") }
@@ -785,13 +817,16 @@ private fun NovaBrowserRoot(
                                                                 )
                                                                 tag = activeTab.id
                                                                 val currentWvUrl = runCatching { wv.url }.getOrNull()
+                                                                val originalWvUrl = runCatching { wv.originalUrl }.getOrNull()
                                                                 if (currentWvUrl.isNullOrBlank() &&
+                                                                    originalWvUrl.isNullOrBlank() &&
                                                                     activeTab.url != NOVA_HOME_URL &&
                                                                     UrlUtils.isSafeNavigableUrl(activeTab.url)
                                                                 ) {
                                                                     viewModel.webViewManager.updateTrackedPageUrl(activeTab.id, activeTab.url)
                                                                     runCatching { wv.loadUrl(activeTab.url) }
                                                                 }
+                                                                viewModel.webViewManager.setActiveTab(activeTab.id, settings.backgroundAudioEnabled)
                                                             }
                                                         },
                                                         update = { srl ->
@@ -1234,7 +1269,7 @@ private fun NovaBrowserRoot(
 
                             BrowserScreen.SPLIT_SCREEN -> SplitScreenView(
                                 initialTopUrl = activeTab.url.takeIf { it != NOVA_HOME_URL } ?: "https://www.wikipedia.org",
-                                initialBottomUrl = "https://duckduckgo.com",
+                                initialBottomUrl = settings.searchEngine.homeUrl(),
                                 searchEngine = settings.searchEngine,
                                 javaScriptEnabled = settings.javaScriptEnabled,
                                 blockImages = settings.dataSaverBlockImages,

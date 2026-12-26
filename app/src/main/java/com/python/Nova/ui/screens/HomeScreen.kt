@@ -185,7 +185,7 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.nova_logo),
+                        painter = painterResource(R.drawable.nova_app_logo),
                         contentDescription = "Nova Browser logo",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

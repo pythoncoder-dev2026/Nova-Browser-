@@ -227,7 +227,7 @@ fun TabSwitcherScreen(
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         tab.url == NOVA_HOME_URL -> Image(
-                                            painter = painterResource(R.drawable.nova_logo),
+                                            painter = painterResource(R.drawable.nova_app_logo),
                                             contentDescription = "New Tab",
                                             modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))
                                         )

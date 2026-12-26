@@ -60,10 +60,11 @@ class NovaRepository(
     val siteDataUsage: Flow<List<SiteDataUsageEntity>> = db.dataUsageDao().observeAll()
 
     suspend fun ensureDefaultsSeeded() {
+        prefs.migrateLegacyDefaultsIfNeeded()
         if (db.homeDao().anySpeedDial() == null) {
             val defaults = listOf(
                 SpeedDialEntity(title = "Wikipedia", url = "https://www.wikipedia.org", sortOrder = 0),
-                SpeedDialEntity(title = "DuckDuckGo", url = "https://duckduckgo.com", sortOrder = 1),
+                SpeedDialEntity(title = "Google", url = "https://www.google.com", sortOrder = 1),
                 SpeedDialEntity(title = "GitHub", url = "https://github.com", sortOrder = 2),
                 SpeedDialEntity(title = "Hacker News", url = "https://news.ycombinator.com", sortOrder = 3),
                 SpeedDialEntity(title = "MDN Docs", url = "https://developer.mozilla.org", sortOrder = 4),

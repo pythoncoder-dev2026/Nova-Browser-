@@ -248,7 +248,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var suggestionJob: Job? = null
     private var saveSessionJob: Job? = null
     private var autoScrollJob: Job? = null
-    private val lastBlockedCountFlush = AtomicLong(0L)
     private val pendingBlockedDelta = AtomicLong(0L)
     private val pendingBlockedByTab = ConcurrentHashMap<String, AtomicInteger>()
     private val lastProgressByTab = ConcurrentHashMap<String, Int>()
@@ -297,16 +296,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     MediaPlaybackService.MediaCommand.FORWARD_10 -> webViewManager.skipMediaSeconds(targetId, 10)
                     MediaPlaybackService.MediaCommand.STOP -> {
                         webViewManager.pauseAllMedia(targetId)
+                        webViewManager.setTabAudioPlaying(targetId, false)
                         updateTab(targetId) { it.copy(isPlayingAudio = false) }
                     }
                 }
             }
         }
-        // RAM Saver periodic loop: sleeps inactive tabs EXCEPT tabs playing audio
+        // RAM Saver periodic loop: sleeps inactive tabs EXCEPT tabs playing audio, and flushes batched ad-block counts.
         viewModelScope.launch {
             while (true) {
                 delay(30_000L)
                 trimInactiveTabs(aggressive = false)
+                val delta = pendingBlockedDelta.getAndSet(0L)
+                if (delta > 0L) {
+                    runCatching { repo.incrementBlockedAds(delta) }
+                }
             }
         }
         viewModelScope.launch {
@@ -393,23 +397,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             updateTab(tabId) { it.copy(canGoBack = canBack, canGoForward = canForward) }
         },
         onAdBlocked = { tabId ->
-            // Accumulate off the main thread without spamming Compose recompositions per subresource.
+            // Pure in-memory atomic increment only (zero disk, DB, logging, coroutine launch, or UI update on IO thread).
             pendingBlockedByTab.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
             pendingBlockedDelta.incrementAndGet()
-            val now = System.currentTimeMillis()
-            val prev = lastBlockedCountFlush.get()
-            if (now - prev > 1500L && lastBlockedCountFlush.compareAndSet(prev, now)) {
-                val tabDelta = pendingBlockedByTab[tabId]?.getAndSet(0) ?: 0
-                if (tabDelta > 0) {
-                    updateTab(tabId) { it.copy(blockedCount = it.blockedCount + tabDelta) }
-                }
-                val delta = pendingBlockedDelta.getAndSet(0L)
-                if (delta > 0L) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { repo.incrementBlockedAds(delta) }
-                    }
-                }
-            }
         },
         onSslError = { url, host, reason, handler ->
             _sslErrorDialog.value = SslErrorDialogState(url, host, reason, handler)
@@ -477,6 +467,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (tabId == _activeTabId.value) _detectedMedia.value = items
         },
         onAudioPlayingChanged = { tabId, playing, title, host ->
+            webViewManager.setTabAudioPlaying(tabId, playing)
             updateTab(tabId) { it.copy(isPlayingAudio = playing) }
             if (playing) {
                 activeMediaTabId = tabId
@@ -595,6 +586,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun openPageTools(show: Boolean) {
         _pageToolsVisible.value = show
+        if (show) {
+            webViewManager.scanPageMedia(_activeTabId.value)
+        }
     }
 
     fun setFindInPageVisible(visible: Boolean) {
@@ -755,6 +749,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val wv = webViewManager.getOrCreate(tab.id, isIncognito, settings.value, webViewCallbacks)
             wv.loadUrl(url)
         }
+        webViewManager.setActiveTab(tab.id, settings.value.backgroundAudioEnabled)
         scheduleSaveSession()
     }
 
@@ -772,6 +767,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             wv.loadUrl(target.url)
             showMessage("Restored sleeping tab")
         }
+        webViewManager.setActiveTab(tabId, settings.value.backgroundAudioEnabled)
         scheduleSaveSession()
     }
 
@@ -798,6 +794,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _activeTabId.value = remaining.last().id
             }
         }
+        webViewManager.setActiveTab(_activeTabId.value, settings.value.backgroundAudioEnabled)
         scheduleSaveSession()
     }
 
@@ -815,6 +812,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _activeTabId.value = remaining.last().id
             }
         }
+        webViewManager.setActiveTab(_activeTabId.value, settings.value.backgroundAudioEnabled)
         showMessage("Closed ${incognitoIds.size} incognito tab(s) and cleared session data.")
         scheduleSaveSession()
     }
@@ -1955,6 +1953,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 updateTab(tab.id) { it.copy(isSleeping = true, preview = preview) }
             }
         }
+    }
+
+    fun onAppPaused() {
+        webViewManager.onAppPaused(settings.value.backgroundAudioEnabled)
+    }
+
+    fun onAppResumed() {
+        webViewManager.onAppResumed(_activeTabId.value, settings.value.backgroundAudioEnabled)
     }
 
     /**

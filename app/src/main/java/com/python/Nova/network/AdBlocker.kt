@@ -73,7 +73,17 @@ class AdBlocker(context: Context) {
      */
     fun matchBlockedDomain(requestUrl: String?, pageUrl: String?): String? {
         if (requestUrl.isNullOrEmpty()) return null
-        // Fast skip for non-HTTP(S) schemes (data:, blob:, about:, nova:)
+        val first = requestUrl[0]
+        if (first != 'h' && first != 'H') return null
+        return matchBlockedDomainWithPageHost(requestUrl, extractHostFast(pageUrl))
+    }
+
+    /**
+     * Ultra-fast path for shouldInterceptRequest when the caller already cached the tab's page host.
+     * In-memory HashSet lookup only: zero disk, DB, regex, logging, or URI parsing.
+     */
+    fun matchBlockedDomainWithPageHost(requestUrl: String?, pageHost: String?): String? {
+        if (requestUrl.isNullOrEmpty()) return null
         val first = requestUrl[0]
         if (first != 'h' && first != 'H') return null
 
@@ -81,15 +91,11 @@ class AdBlocker(context: Context) {
         if (hosts.isEmpty()) return null
 
         val reqHost = extractHostFast(requestUrl) ?: return null
-        // Never block image/video/asset CDNs
         if (matchesDomainSet(reqHost, SAFE_MEDIA_CDN_HOSTS)) return null
 
-        val pageHost = extractHostFast(pageUrl)
-        if (pageHost != null) {
-            // Respect per-site whitelist
+        if (!pageHost.isNullOrEmpty()) {
             val wl = whitelistHosts
             if (wl.isNotEmpty() && matchesDomainSet(pageHost, wl)) return null
-            // Never block first-party requests (exact host or subdomain of page host)
             if (reqHost == pageHost || reqHost.endsWith(".$pageHost")) return null
         }
 
@@ -210,7 +216,16 @@ class AdBlocker(context: Context) {
                 cleanEnd--
             }
             if (cleanEnd <= start) return null
-            return url.substring(start, cleanEnd).lowercase()
+            var hasUpper = false
+            for (i in start until cleanEnd) {
+                val c = url[i]
+                if (c in 'A'..'Z') {
+                    hasUpper = true
+                    break
+                }
+            }
+            val rawHost = url.substring(start, cleanEnd)
+            return if (hasUpper) rawHost.lowercase() else rawHost
         }
 
         private fun matchesDomainSet(host: String, set: Set<String>): Boolean {

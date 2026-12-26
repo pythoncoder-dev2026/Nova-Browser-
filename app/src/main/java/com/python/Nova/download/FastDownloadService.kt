@@ -470,7 +470,7 @@ class FastDownloadService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.nova_logo)
+            .setSmallIcon(R.drawable.nova_app_logo)
             .setContentTitle("Nova Fast Downloader")
             .setContentText(text)
             .setOngoing(indeterminate || progress < 100)

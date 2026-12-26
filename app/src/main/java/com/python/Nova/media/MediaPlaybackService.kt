@@ -128,7 +128,7 @@ class MediaPlaybackService : Service() {
             .setShowActionsInCompactView(0, 1, 2)
 
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.nova_logo)
+            .setSmallIcon(R.drawable.nova_app_logo)
             .setContentTitle(currentTitle)
             .setContentText(currentHost)
             .setContentIntent(openIntent)

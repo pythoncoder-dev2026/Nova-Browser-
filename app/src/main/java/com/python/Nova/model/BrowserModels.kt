@@ -43,7 +43,14 @@ enum class SearchEngine(
         "Brave",
         "https://search.brave.com/search?q=%s",
         "https://search.brave.com/api/suggest?q=%s"
-    )
+    );
+
+    fun homeUrl(): String = when (this) {
+        GOOGLE -> "https://www.google.com"
+        BING -> "https://www.bing.com"
+        DUCKDUCKGO -> "https://duckduckgo.com"
+        BRAVE -> "https://search.brave.com"
+    }
 }
 
 enum class DnsMode(val label: String, val defaultUrl: String) {
@@ -237,7 +244,7 @@ data class MediaPlaybackState(
 
 data class WeatherState(
     val isLoading: Boolean = false,
-    val city: String = "San Francisco",
+    val city: String = "New Delhi",
     val temperatureC: Double? = null,
     val weatherCode: Int = 0,
     val windKmh: Double? = null,
@@ -304,7 +311,7 @@ data class NovaSettings(
     val forceDarkWebsites: Boolean = false,
     val blueLightFilterEnabled: Boolean = false,
     val blueLightIntensity: Float = 0.25f,
-    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val globalUserAgentId: String = UserAgentPreset.ANDROID_DEFAULT.id,
     val adBlockEnabled: Boolean = true,
     val totalBlockedAds: Long = 0L,
@@ -316,9 +323,9 @@ data class NovaSettings(
     val appLockEnabled: Boolean = false,
     val privateBookmarksLocked: Boolean = true,
     val homeWallpaperUri: String = "",
-    val weatherCity: String = "San Francisco",
-    val weatherLat: Double = 37.7749,
-    val weatherLon: Double = -122.4194,
+    val weatherCity: String = "New Delhi",
+    val weatherLat: Double = 28.6139,
+    val weatherLon: Double = 77.2090,
     val weatherEnabled: Boolean = true,
     val rssEnabled: Boolean = true,
     val dnsMode: DnsMode = DnsMode.OFF,

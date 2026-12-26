@@ -74,7 +74,7 @@ fun SplitScreenView(
     val strings = LocalNovaStrings.current
     var splitRatio by remember { mutableFloatStateOf(0.5f) }
     var topUrl by remember { mutableStateOf(initialTopUrl.ifBlank { "https://www.wikipedia.org" }) }
-    var bottomUrl by remember { mutableStateOf(initialBottomUrl.ifBlank { "https://duckduckgo.com" }) }
+    var bottomUrl by remember { mutableStateOf(initialBottomUrl.ifBlank { searchEngine.homeUrl() }) }
     var topReloadToken by remember { mutableStateOf(0) }
     var bottomReloadToken by remember { mutableStateOf(0) }
 

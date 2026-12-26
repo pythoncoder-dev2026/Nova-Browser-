@@ -928,7 +928,7 @@ fun NovaDrawerContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Image(
-                    painter = painterResource(R.drawable.nova_logo),
+                    painter = painterResource(R.drawable.nova_app_logo),
                     contentDescription = "Nova Browser logo",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -1285,7 +1285,7 @@ fun AppLockOverlay(onUnlockClick: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             Image(
-                painter = painterResource(R.drawable.nova_logo),
+                painter = painterResource(R.drawable.nova_app_logo),
                 contentDescription = "Nova Browser logo",
                 modifier = Modifier
                     .size(92.dp)

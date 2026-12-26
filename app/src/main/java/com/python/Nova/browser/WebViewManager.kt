@@ -2,6 +2,7 @@ package com.python.Nova.browser
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -99,13 +100,24 @@ class WebViewManager(
     private val incognitoProfiles = ConcurrentHashMap<String, String>()
     // Thread-safe snapshots read on Chromium's background thread inside shouldInterceptRequest.
     private val currentPageUrls = ConcurrentHashMap<String, String>()
+    private val currentPageHosts = ConcurrentHashMap<String, String>()
     private val lastAppliedSettingsKey = ConcurrentHashMap<String, String>()
     private val lastInjectedUrl = ConcurrentHashMap<String, String>()
     private val pageStartTimesMs = ConcurrentHashMap<String, Long>()
     private val blockedCountsByTab = ConcurrentHashMap<String, AtomicInteger>()
     private val blockedDomainsByTab = ConcurrentHashMap<String, MutableSet<String>>()
+    private val playingAudioTabIds = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var activeTabId: String = ""
+    @Volatile private var timersPaused: Boolean = false
     @Volatile private var currentAdBlockEnabled: Boolean = true
     @Volatile private var currentSettings: NovaSettings = NovaSettings()
+
+    private val isLowRamDevice: Boolean by lazy {
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.isLowRamDevice == true
+        }.getOrDefault(false)
+    }
 
     val isMultiProfileSupported: Boolean
         get() = runCatching {
@@ -120,9 +132,65 @@ class WebViewManager(
     fun updateTrackedPageUrl(tabId: String, url: String?) {
         if (url.isNullOrBlank()) {
             currentPageUrls.remove(tabId)
+            currentPageHosts.remove(tabId)
         } else {
             currentPageUrls[tabId] = url
+            val host = AdBlocker.extractHostFast(url)
+            if (host != null) currentPageHosts[tabId] = host else currentPageHosts.remove(tabId)
         }
+    }
+
+    fun setTabAudioPlaying(tabId: String, isPlaying: Boolean) {
+        if (isPlaying) playingAudioTabIds.add(tabId) else playingAudioTabIds.remove(tabId)
+    }
+
+    /**
+     * Activates the selected tab (resumes + enables offscreen pre-raster on non-low-RAM devices)
+     * and safely pauses background tabs without interrupting active background audio.
+     */
+    fun setActiveTab(tabId: String, backgroundAudioEnabled: Boolean) {
+        activeTabId = tabId
+        webViews.forEach { (id, wv) ->
+            val isTarget = id == tabId
+            runCatching {
+                wv.settings.offscreenPreRaster = isTarget && !isLowRamDevice
+            }
+            if (isTarget) {
+                runCatching { wv.onResume() }
+            } else if (!backgroundAudioEnabled || !playingAudioTabIds.contains(id)) {
+                runCatching { wv.onPause() }
+            }
+        }
+    }
+
+    fun onAppPaused(backgroundAudioEnabled: Boolean) {
+        val keepAudioAlive = backgroundAudioEnabled && playingAudioTabIds.isNotEmpty()
+        webViews.forEach { (id, wv) ->
+            if (!keepAudioAlive || !playingAudioTabIds.contains(id)) {
+                runCatching { wv.onPause() }
+            }
+        }
+        // pauseTimers() is process-global across all WebViews; never call it while background audio is playing.
+        if (!keepAudioAlive && webViews.isNotEmpty() && !timersPaused) {
+            webViews.values.firstOrNull()?.let { wv ->
+                runCatching {
+                    wv.pauseTimers()
+                    timersPaused = true
+                }
+            }
+        }
+    }
+
+    fun onAppResumed(currentActiveTabId: String, backgroundAudioEnabled: Boolean) {
+        if (timersPaused) {
+            webViews.values.firstOrNull()?.let { wv ->
+                runCatching {
+                    wv.resumeTimers()
+                    timersPaused = false
+                }
+            } ?: run { timersPaused = false }
+        }
+        setActiveTab(currentActiveTabId, backgroundAudioEnabled)
     }
 
     fun getOrCreate(
@@ -176,17 +244,17 @@ class WebViewManager(
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 // CRITICAL: Runs on a Chromium background thread.
-                // NEVER call WebView methods (e.g., view.url), DB, disk, regex, or UI updates here.
+                // Pure in-memory lookup only: NEVER call WebView methods, DB, disk, regex, logging, or UI updates here.
                 if (!currentAdBlockEnabled || request == null) return null
                 val reqUrl = request.url?.toString() ?: return null
-                val pageUrl = currentPageUrls[tabId]
-                val blockedDomain = adBlocker.matchBlockedDomain(reqUrl, pageUrl) ?: return null
+                val pageHost = currentPageHosts[tabId]
+                val blockedDomain = adBlocker.matchBlockedDomainWithPageHost(reqUrl, pageHost) ?: return null
                 blockedCountsByTab.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
                 if (!isIncognito) {
                     val set = blockedDomainsByTab.computeIfAbsent(tabId) { ConcurrentHashMap.newKeySet() }
                     if (set.size < 25) set.add(blockedDomain)
                 }
-                runCatching { callbacks.onAdBlocked(tabId) }
+                callbacks.onAdBlocked(tabId)
                 return adBlocker.emptyBlockedResponse()
             }
 
@@ -206,7 +274,7 @@ class WebViewManager(
                             }
                         }
                         if (request.isForMainFrame) {
-                            currentPageUrls[tabId] = targetUrl
+                            updateTrackedPageUrl(tabId, targetUrl)
                         }
                         val customUa = runCatching { callbacks.getEffectiveUserAgent(targetUrl, false) }.getOrDefault("")
                         runCatching {
@@ -245,7 +313,7 @@ class WebViewManager(
                 super.onPageStarted(view, url, favicon)
                 runCatching {
                     val safeUrl = url.orEmpty()
-                    if (safeUrl.isNotBlank()) currentPageUrls[tabId] = safeUrl
+                    if (safeUrl.isNotBlank()) updateTrackedPageUrl(tabId, safeUrl)
                     pageStartTimesMs[tabId] = SystemClock.elapsedRealtime()
                     blockedCountsByTab[tabId]?.set(0)
                     blockedDomainsByTab[tabId]?.clear()
@@ -259,7 +327,7 @@ class WebViewManager(
                 super.onPageFinished(view, url)
                 runCatching {
                     val safeUrl = url.orEmpty()
-                    if (safeUrl.isNotBlank()) currentPageUrls[tabId] = safeUrl
+                    if (safeUrl.isNotBlank()) updateTrackedPageUrl(tabId, safeUrl)
                     val startMs = pageStartTimesMs.remove(tabId)
                     if (startMs != null && safeUrl.startsWith("http")) {
                         val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
@@ -383,11 +451,13 @@ class WebViewManager(
                 )
                 webViews.remove(tabId)
                 currentPageUrls.remove(tabId)
+                currentPageHosts.remove(tabId)
                 lastAppliedSettingsKey.remove(tabId)
                 lastInjectedUrl.remove(tabId)
                 pageStartTimesMs.remove(tabId)
                 blockedCountsByTab.remove(tabId)
                 blockedDomainsByTab.remove(tabId)
+                playingAudioTabIds.remove(tabId)
                 val profileToDelete = incognitoProfiles.remove(tabId)
                 runCatching {
                     view?.stopLoading()
@@ -615,6 +685,9 @@ class WebViewManager(
             if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) }.getOrDefault(false)) {
                 runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(ws, settings.forceDarkWebsites) }
             }
+            runCatching {
+                ws.offscreenPreRaster = tabKey != null && tabKey == activeTabId && !isLowRamDevice
+            }
             if (tabKey != null) {
                 lastAppliedSettingsKey[tabKey] = key
             }
@@ -755,11 +828,13 @@ class WebViewManager(
     fun destroyTab(tabId: String, isIncognito: Boolean) {
         val wv = webViews.remove(tabId)
         currentPageUrls.remove(tabId)
+        currentPageHosts.remove(tabId)
         lastAppliedSettingsKey.remove(tabId)
         lastInjectedUrl.remove(tabId)
         pageStartTimesMs.remove(tabId)
         blockedCountsByTab.remove(tabId)
         blockedDomainsByTab.remove(tabId)
+        playingAudioTabIds.remove(tabId)
         val profileName = incognitoProfiles.remove(tabId)
         runCatching {
             if (isIncognito) {
@@ -937,7 +1012,7 @@ class WebViewManager(
                 for(var j = 0; j < aus.length; j++) bindMedia(aus[j]);
               }
               scanExisting();
-              // Avoid continuous MutationObserver overhead during scrolling: bind lazy media on passive play capture + two light scans.
+              // No MutationObserver or polling timers: bind lazy media on passive play capture only.
               document.addEventListener('play', function(ev){
                 var t = ev && ev.target;
                 if(t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO')){
@@ -945,12 +1020,9 @@ class WebViewManager(
                   reportAudio();
                 }
               }, {capture:true, passive:true});
-              setTimeout(scanExisting, 1500);
-              setTimeout(scanExisting, 4500);
             })();
         """.trimIndent()
         safeEvalJs(wv, js)
-        safeEvalJs(wv, "setTimeout(function(){$MEDIA_SCAN_JS}, 800);")
     }
 
     fun destroyAll() {
