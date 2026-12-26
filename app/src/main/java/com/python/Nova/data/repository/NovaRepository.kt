@@ -261,6 +261,7 @@ class NovaRepository(
             put("forceDarkWebsites", currentSettings.forceDarkWebsites)
             put("blueLightFilterEnabled", currentSettings.blueLightFilterEnabled)
             put("blueLightIntensity", currentSettings.blueLightIntensity.toDouble())
+            put("oneHandedMode", currentSettings.oneHandedMode)
             put("searchEngine", currentSettings.searchEngine.name)
             put("globalUserAgentId", currentSettings.globalUserAgentId)
             put("adBlockEnabled", currentSettings.adBlockEnabled)
@@ -345,6 +346,7 @@ class NovaRepository(
                     forceDarkWebsites = sObj.optBoolean("forceDarkWebsites", cur.forceDarkWebsites),
                     blueLightFilterEnabled = sObj.optBoolean("blueLightFilterEnabled", cur.blueLightFilterEnabled),
                     blueLightIntensity = sObj.optDouble("blueLightIntensity", cur.blueLightIntensity.toDouble()).toFloat().coerceIn(0f, 0.7f),
+                    oneHandedMode = sObj.optBoolean("oneHandedMode", cur.oneHandedMode),
                     searchEngine = runCatching { SearchEngine.valueOf(sObj.optString("searchEngine", cur.searchEngine.name)) }.getOrDefault(cur.searchEngine),
                     globalUserAgentId = sObj.optString("globalUserAgentId", cur.globalUserAgentId),
                     adBlockEnabled = sObj.optBoolean("adBlockEnabled", cur.adBlockEnabled),

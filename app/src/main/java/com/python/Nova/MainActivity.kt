@@ -29,11 +29,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
@@ -71,6 +73,7 @@ import com.python.Nova.ui.components.FindInPageBar
 import com.python.Nova.ui.components.NetworkErrorBanner
 import com.python.Nova.ui.components.NovaBottomBar
 import com.python.Nova.ui.components.NovaDrawerContent
+import com.python.Nova.ui.components.NovaOneHandedBottomBar
 import com.python.Nova.ui.components.NovaTopBar
 import com.python.Nova.ui.components.RendererCrashView
 import com.python.Nova.ui.components.SitePermissionDialog
@@ -579,6 +582,8 @@ private fun NovaBrowserRoot(
                         NovaDrawerContent(
                             currentScreen = currentScreen,
                             adBlockedTotal = settings.totalBlockedAds,
+                            showHomeItem = settings.oneHandedMode,
+                            onGoHome = { viewModel.loadUrlInActiveTab(NOVA_HOME_URL) },
                             onNewTab = { viewModel.openNewTab(isIncognito = false) },
                             onNewIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
                             onNavigate = { target ->
@@ -647,28 +652,36 @@ private fun NovaBrowserRoot(
                                             snackbarHostState,
                                             modifier = Modifier
                                                 .navigationBarsPadding()
-                                                .padding(bottom = if (!isInPipMode && customVideoView == null) 58.dp else 0.dp)
+                                                .padding(
+                                                    bottom = if (!isInPipMode && customVideoView == null) {
+                                                        if (settings.oneHandedMode) 110.dp else 58.dp
+                                                    } else 0.dp
+                                                )
                                         )
                                     },
                                     topBar = {
                                         if (!isInPipMode && customVideoView == null) {
                                             Column {
-                                                NovaTopBar(
-                                                    activeTab = activeTab,
-                                                    tabCount = tabs.size,
-                                                    suggestions = suggestions,
-                                                    onMenuClick = { scope.launch { drawerState.open() } },
-                                                    onAddressSubmit = { viewModel.onAddressSubmit(it) },
-                                                    onQueryChanged = { viewModel.onQueryChanged(it) },
-                                                    onTabSwitcherClick = {
-                                                        viewModel.captureCurrentPreview()
-                                                        viewModel.navigateTo(BrowserScreen.TABS)
-                                                    },
-                                                    onSwipeTab = { delta -> viewModel.swipeSwitchTab(delta) },
-                                                    onVoiceSearchClick = launchVoiceSearch,
-                                                    onQrScanClick = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
-                                                    addressFocusRequester = addressFocusRequester
-                                                )
+                                                if (!settings.oneHandedMode) {
+                                                    NovaTopBar(
+                                                        activeTab = activeTab,
+                                                        tabCount = tabs.size,
+                                                        suggestions = suggestions,
+                                                        onMenuClick = { scope.launch { drawerState.open() } },
+                                                        onAddressSubmit = { viewModel.onAddressSubmit(it) },
+                                                        onQueryChanged = { viewModel.onQueryChanged(it) },
+                                                        onTabSwitcherClick = {
+                                                            viewModel.captureCurrentPreview()
+                                                            viewModel.navigateTo(BrowserScreen.TABS)
+                                                        },
+                                                        onSwipeTab = { delta -> viewModel.swipeSwitchTab(delta) },
+                                                        onVoiceSearchClick = launchVoiceSearch,
+                                                        onQrScanClick = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
+                                                        addressFocusRequester = addressFocusRequester
+                                                    )
+                                                } else {
+                                                    Spacer(modifier = Modifier.statusBarsPadding())
+                                                }
                                                 AnimatedVisibility(visible = findInPageVisible, enter = fadeIn(), exit = fadeOut()) {
                                                     FindInPageBar(
                                                         onSearch = { viewModel.findInPage(it) },
@@ -700,7 +713,7 @@ private fun NovaBrowserRoot(
                                         Modifier
                                             .fillMaxSize()
                                             .navigationBarsPadding()
-                                            .padding(bottom = 52.dp)
+                                            .padding(bottom = if (settings.oneHandedMode) 103.dp else 52.dp)
                                     } else {
                                         Modifier.fillMaxSize()
                                     }
@@ -859,20 +872,42 @@ private fun NovaBrowserRoot(
                                                         onStop = { viewModel.stopAutoScroll() }
                                                     )
                                                 }
-                                                NovaBottomBar(
-                                                    actions = toolbarActions,
-                                                    tabCount = tabs.size,
-                                                    canGoBack = activeTab.canGoBack,
-                                                    canGoForward = activeTab.canGoForward,
-                                                    isLoading = activeTab.isLoading,
-                                                    isHome = activeTab.url == NOVA_HOME_URL,
-                                                    autoScrollActive = autoScrollActive,
-                                                    blueLightActive = settings.blueLightFilterEnabled,
-                                                    onActionClick = { act ->
-                                                        ensureNotificationPermission()
-                                                        viewModel.executeToolbarAction(act)
-                                                    }
-                                                )
+                                                if (settings.oneHandedMode) {
+                                                    NovaOneHandedBottomBar(
+                                                        activeTab = activeTab,
+                                                        tabCount = tabs.size,
+                                                        suggestions = suggestions,
+                                                        onMenuClick = { scope.launch { drawerState.open() } },
+                                                        onBackClick = { viewModel.goBack() },
+                                                        onForwardClick = { viewModel.goForward() },
+                                                        onReloadOrStopClick = { viewModel.reloadOrStop() },
+                                                        onAddressSubmit = { viewModel.onAddressSubmit(it) },
+                                                        onQueryChanged = { viewModel.onQueryChanged(it) },
+                                                        onTabSwitcherClick = {
+                                                            viewModel.captureCurrentPreview()
+                                                            viewModel.navigateTo(BrowserScreen.TABS)
+                                                        },
+                                                        onSwipeTab = { delta -> viewModel.swipeSwitchTab(delta) },
+                                                        onVoiceSearchClick = launchVoiceSearch,
+                                                        onQrScanClick = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
+                                                        addressFocusRequester = addressFocusRequester
+                                                    )
+                                                } else {
+                                                    NovaBottomBar(
+                                                        actions = toolbarActions,
+                                                        tabCount = tabs.size,
+                                                        canGoBack = activeTab.canGoBack,
+                                                        canGoForward = activeTab.canGoForward,
+                                                        isLoading = activeTab.isLoading,
+                                                        isHome = activeTab.url == NOVA_HOME_URL,
+                                                        autoScrollActive = autoScrollActive,
+                                                        blueLightActive = settings.blueLightFilterEnabled,
+                                                        onActionClick = { act ->
+                                                            ensureNotificationPermission()
+                                                            viewModel.executeToolbarAction(act)
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }

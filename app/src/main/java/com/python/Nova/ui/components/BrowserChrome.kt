@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -532,9 +538,366 @@ fun NovaBottomBar(
 }
 
 @Composable
+fun NovaOneHandedBottomBar(
+    activeTab: BrowserTab,
+    tabCount: Int,
+    suggestions: List<String>,
+    onMenuClick: () -> Unit,
+    onBackClick: () -> Unit,
+    onForwardClick: () -> Unit,
+    onReloadOrStopClick: () -> Unit,
+    onAddressSubmit: (String) -> Unit,
+    onQueryChanged: (String) -> Unit,
+    onTabSwitcherClick: () -> Unit,
+    onSwipeTab: (Int) -> Unit,
+    onVoiceSearchClick: () -> Unit,
+    onQrScanClick: () -> Unit,
+    addressFocusRequester: FocusRequester? = null
+) {
+    val strings = LocalNovaStrings.current
+    val isHome = activeTab.url == NOVA_HOME_URL
+    var isFocused by remember { mutableStateOf(false) }
+    var textValue by remember(activeTab.id, activeTab.url, isFocused) {
+        mutableStateOf(if (isFocused) (if (isHome) "" else activeTab.url) else (if (isHome) "" else UrlUtils.displayHost(activeTab.url)))
+    }
+    val focusManager = LocalFocusManager.current
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    val canGoBack = activeTab.canGoBack || !isHome
+    val canGoForward = activeTab.canGoForward
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Suggestions appear ABOVE the bottom search bar when typing, always above the keyboard.
+            AnimatedVisibility(
+                visible = isFocused && suggestions.isNotEmpty(),
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(vertical = 4.dp)
+                ) {
+                    suggestions.forEach { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onAddressSubmit(item)
+                                    focusManager.clearFocus()
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (item.startsWith("http")) Icons.Outlined.Public else Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = item,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Loading progress bar integrated along the top edge of the bottom dock.
+            if (activeTab.isLoading && !isHome) {
+                LinearProgressIndicator(
+                    progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = Color.Transparent
+                )
+            } else {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
+            }
+
+            // Primary thumb row: Back, Forward, Search/Address bar (remaining width), Reload/Stop
+            // When focused, expands the address bar full width with Clear, Mic, and QR inline.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!isFocused) {
+                    IconButton(
+                        onClick = onBackClick,
+                        enabled = canGoBack,
+                        modifier = Modifier.testTag("onehand_back")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = strings.back,
+                            tint = if (canGoBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        )
+                    }
+                    IconButton(
+                        onClick = onForwardClick,
+                        enabled = canGoForward,
+                        modifier = Modifier.testTag("onehand_forward")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = strings.forward,
+                            tint = if (canGoForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .padding(horizontal = if (isFocused) 6.dp else 2.dp)
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragAccum = 0f },
+                                onDragEnd = {
+                                    if (dragAccum > 120f) onSwipeTab(-1)
+                                    else if (dragAccum < -120f) onSwipeTab(1)
+                                    dragAccum = 0f
+                                },
+                                onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                            )
+                        }
+                        .testTag("onehand_address_bar"),
+                    shape = RoundedCornerShape(21.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 10.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val leadingIcon = when {
+                            activeTab.isIncognito && isHome -> Icons.Rounded.VisibilityOff
+                            isHome -> Icons.Outlined.Search
+                            UrlUtils.isHttps(activeTab.url) -> Icons.Rounded.Lock
+                            else -> Icons.Outlined.LockOpen
+                        }
+                        val leadingTint = when {
+                            activeTab.isIncognito -> MaterialTheme.colorScheme.primary
+                            isHome -> MaterialTheme.colorScheme.onSurfaceVariant
+                            UrlUtils.isHttps(activeTab.url) -> NovaEmerald
+                            else -> NovaDanger
+                        }
+                        Icon(
+                            imageVector = leadingIcon,
+                            contentDescription = if (!isHome && UrlUtils.isHttps(activeTab.url)) "Secure HTTPS" else "Connection",
+                            tint = leadingTint,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (textValue.isEmpty() && !isFocused) {
+                                Text(
+                                    text = if (activeTab.isIncognito) strings.searchPrivately else strings.searchOrEnterUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = textValue,
+                                onValueChange = {
+                                    textValue = it
+                                    onQueryChanged(it)
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontFamily = if (isFocused) JetBrainsMonoFamily else MaterialTheme.typography.bodyMedium.fontFamily,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = {
+                                        if (textValue.isNotBlank()) {
+                                            onAddressSubmit(textValue)
+                                        }
+                                        focusManager.clearFocus()
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .let { if (addressFocusRequester != null) it.focusRequester(addressFocusRequester) else it }
+                                    .onFocusChanged { fs ->
+                                        isFocused = fs.isFocused
+                                        if (fs.isFocused) {
+                                            textValue = if (isHome) "" else activeTab.url
+                                        } else {
+                                            textValue = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+                                            onQueryChanged("")
+                                        }
+                                    }
+                                    .testTag("onehand_address_input")
+                            )
+                        }
+
+                        if (isFocused) {
+                            if (textValue.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    textValue = ""
+                                    onQueryChanged("")
+                                }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear address",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onVoiceSearchClick,
+                                modifier = Modifier.testTag("onehand_mic_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "Voice search",
+                                    modifier = Modifier.size(19.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = onQrScanClick,
+                                modifier = Modifier.testTag("onehand_qr_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = "Scan QR code",
+                                    modifier = Modifier.size(19.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (!isHome && activeTab.blockedCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${activeTab.blockedCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!isFocused) {
+                    IconButton(
+                        onClick = onReloadOrStopClick,
+                        modifier = Modifier.testTag("onehand_reload")
+                    ) {
+                        Icon(
+                            imageVector = if (activeTab.isLoading && !isHome) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            contentDescription = if (activeTab.isLoading && !isHome) strings.stop else strings.reload,
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            // Secondary bottom thumb row (hidden while keyboard/focus is active for extra room above keyboard)
+            if (!isFocused) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onMenuClick,
+                        modifier = Modifier.testTag("onehand_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Open menu drawer",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    Text(
+                        text = if (isHome) strings.appName else UrlUtils.displayHost(activeTab.url),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    IconButton(
+                        onClick = onTabSwitcherClick,
+                        modifier = Modifier.testTag("onehand_tab_switcher_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .border(
+                                    width = 1.6.dp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    shape = RoundedCornerShape(6.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (tabCount > 99) "∞" else "$tabCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun NovaDrawerContent(
     currentScreen: BrowserScreen,
     adBlockedTotal: Long,
+    showHomeItem: Boolean = false,
+    onGoHome: () -> Unit = {},
     onNewTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onNavigate: (BrowserScreen) -> Unit,
@@ -589,6 +952,9 @@ fun NovaDrawerContent(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
+            if (showHomeItem) {
+                DrawerEntry(strings.home, Icons.Outlined.Home, false) { onCloseDrawer(); onGoHome() }
+            }
             DrawerEntry(strings.newTab, Icons.Rounded.Add, false) { onCloseDrawer(); onNewTab() }
             DrawerEntry(strings.incognitoTab, Icons.Rounded.VisibilityOff, false) { onCloseDrawer(); onNewIncognitoTab() }
 

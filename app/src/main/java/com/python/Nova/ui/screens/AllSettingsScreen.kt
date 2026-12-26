@@ -271,6 +271,13 @@ fun AllSettingsScreen(
                             valueRange = 0.05f..0.6f
                         )
                     }
+                    ToggleRow(
+                        strings.oneHandedMode,
+                        strings.oneHandedModeDesc,
+                        settings.oneHandedMode
+                    ) { v ->
+                        onUpdateSettings { it.copy(oneHandedMode = v) }
+                    }
                 }
             }
 

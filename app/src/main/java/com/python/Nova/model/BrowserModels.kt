@@ -352,7 +352,8 @@ data class NovaSettings(
     val vaultUseBiometric: Boolean = true,
     val passwordManagerBiometric: Boolean = true,
     val preferredTranslateTarget: String = "hi",
-    val devLogsEnabled: Boolean = false
+    val devLogsEnabled: Boolean = false,
+    val oneHandedMode: Boolean = false
 ) {
     fun toolbarActions(): List<ToolbarAction> {
         val parsed = customToolbarButtons.split(",")

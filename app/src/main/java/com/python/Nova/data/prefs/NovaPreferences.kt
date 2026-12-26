@@ -88,6 +88,7 @@ class NovaPreferences(private val context: Context) {
         val PASSWORD_MANAGER_BIOMETRIC = booleanPreferencesKey("password_manager_biometric")
         val PREFERRED_TRANSLATE_TARGET = stringPreferencesKey("preferred_translate_target")
         val DEV_LOGS_ENABLED = booleanPreferencesKey("dev_logs_enabled")
+        val ONE_HANDED_MODE = booleanPreferencesKey("one_handed_mode")
     }
 
     private fun readSettings(p: Preferences): NovaSettings {
@@ -149,7 +150,8 @@ class NovaPreferences(private val context: Context) {
             vaultUseBiometric = p[Keys.VAULT_USE_BIOMETRIC] ?: true,
             passwordManagerBiometric = p[Keys.PASSWORD_MANAGER_BIOMETRIC] ?: true,
             preferredTranslateTarget = p[Keys.PREFERRED_TRANSLATE_TARGET] ?: "hi",
-            devLogsEnabled = p[Keys.DEV_LOGS_ENABLED] ?: false
+            devLogsEnabled = p[Keys.DEV_LOGS_ENABLED] ?: false,
+            oneHandedMode = p[Keys.ONE_HANDED_MODE] ?: false
         )
     }
 
@@ -215,6 +217,7 @@ class NovaPreferences(private val context: Context) {
             p[Keys.PASSWORD_MANAGER_BIOMETRIC] = next.passwordManagerBiometric
             p[Keys.PREFERRED_TRANSLATE_TARGET] = next.preferredTranslateTarget
             p[Keys.DEV_LOGS_ENABLED] = next.devLogsEnabled
+            p[Keys.ONE_HANDED_MODE] = next.oneHandedMode
         }
     }
 

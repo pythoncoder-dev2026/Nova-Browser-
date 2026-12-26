@@ -66,7 +66,9 @@ data class NovaStrings(
     val done: String,
     val mediaDetected: String,
     val sleepingTabLabel: String,
-    val tapToRestore: String
+    val tapToRestore: String,
+    val oneHandedMode: String,
+    val oneHandedModeDesc: String
 )
 
 val EnglishStrings = NovaStrings(
@@ -130,7 +132,9 @@ val EnglishStrings = NovaStrings(
     done = "Done",
     mediaDetected = "Media",
     sleepingTabLabel = "Sleeping (RAM saved)",
-    tapToRestore = "Tap to restore"
+    tapToRestore = "Tap to restore",
+    oneHandedMode = "One-handed mode",
+    oneHandedModeDesc = "Moves address bar, menu, and tabs to the bottom"
 )
 
 val HindiStrings = NovaStrings(
@@ -194,7 +198,9 @@ val HindiStrings = NovaStrings(
     done = "हो गया",
     mediaDetected = "मीडिया",
     sleepingTabLabel = "स्लीपिंग (RAM सुरक्षित)",
-    tapToRestore = "पुनः खोलने के लिए टैप करें"
+    tapToRestore = "पुनः खोलने के लिए टैप करें",
+    oneHandedMode = "एक हाथ से मोड",
+    oneHandedModeDesc = "एड्रेस बार, मेनू और टैब को नीचे लाता है"
 )
 
 fun stringsFor(language: AppLanguage): NovaStrings = when (language) {

@@ -174,8 +174,8 @@ fun HomeScreen(
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
                 .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = if (isIncognito) 24.dp else 36.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isIncognito) 20.dp else 26.dp)
         ) {
             // Logo & identity hero
             item {
@@ -234,10 +234,11 @@ fun HomeScreen(
                 }
             }
 
-            // Spacious rounded search pill
-            item {
-                Surface(
-                    onClick = onFocusSearch,
+            // Spacious rounded search pill (Incognito tabs only; removed in normal tabs for a clean home layout)
+            if (isIncognito) {
+                item {
+                    Surface(
+                        onClick = onFocusSearch,
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = if (hasWallpaper) 0.92f else 1f),
                     tonalElevation = 2.dp,
@@ -276,6 +277,7 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
             }
 
             // Speed Dial grid (4 columns)
