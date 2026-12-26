@@ -1,13 +1,18 @@
 package com.python.Nova
 
+import android.app.KeyguardManager
 import android.app.PictureInPictureParams
 import android.app.SearchManager
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.view.Display
 import android.os.Bundle
 import android.provider.Settings
@@ -39,11 +44,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,15 +74,21 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.python.Nova.browser.BiometricHelper
 import com.python.Nova.browser.UrlUtils
+import com.python.Nova.download.DownloadStorageHelper
+import com.python.Nova.floating.FloatingBrowserService
 import com.python.Nova.model.BrowserScreen
 import com.python.Nova.model.NOVA_HOME_URL
 import com.python.Nova.network.NovaVpnService
+import com.python.Nova.notification.NovaNotificationHelper
 import com.python.Nova.ui.components.AppLockOverlay
+import com.python.Nova.ui.components.ExitConfirmDialog
 import com.python.Nova.ui.components.FindInPageBar
 import com.python.Nova.ui.components.NetworkErrorBanner
-import com.python.Nova.ui.components.NovaBottomBar
 import com.python.Nova.ui.components.NovaDrawerContent
 import com.python.Nova.ui.components.NovaOneHandedBottomBar
 import com.python.Nova.ui.components.NovaTopBar
@@ -92,7 +107,7 @@ import com.python.Nova.ui.screens.PageToolsSheet
 import com.python.Nova.ui.screens.QrGeneratorScreen
 import com.python.Nova.ui.screens.QrScannerScreen
 import com.python.Nova.ui.screens.ReaderModeScreen
-import com.python.Nova.ui.screens.SitePermissionsScreen
+import com.python.Nova.ui.screens.SiteSettingsScreen
 import com.python.Nova.ui.screens.SourceViewerScreen
 import com.python.Nova.ui.screens.TabSwitcherScreen
 import com.python.Nova.ui.screens.UserAgentsScreen
@@ -151,11 +166,38 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    @Volatile
+    private var screenWasLockedSinceUnlock: Boolean = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                screenWasLockedSinceUnlock = true
+                viewModel.lockSensitiveScreens()
+            }
+        }
+    }
+
+    private fun isDeviceCurrentlyLockedOrScreenOff(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isInteractive) return true
+        val km = getSystemService(KeyguardManager::class.java)
+        if (km != null && (km.isKeyguardLocked || km.isDeviceLocked)) return true
+        return false
+    }
+
+    fun markAppUnlockedForScreenSession() {
+        screenWasLockedSinceUnlock = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         DevLogger.info("Lifecycle", "MainActivity.onCreate")
+        runCatching {
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
 
         handleIncomingIntent(intent)
 
@@ -219,7 +261,12 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         DevLogger.info("Lifecycle", "MainActivity.onStop")
         super.onStop()
-        if (System.currentTimeMillis() > suppressAutoLockUntilMs && !isChangingConfigurations) {
+        // Lock again ONLY when the phone screen actually locked or turned off (never on normal app switching/minimising).
+        if (!isChangingConfigurations &&
+            System.currentTimeMillis() > suppressAutoLockUntilMs &&
+            (screenWasLockedSinceUnlock || isDeviceCurrentlyLockedOrScreenOff())
+        ) {
+            screenWasLockedSinceUnlock = true
             viewModel.lockSensitiveScreens()
         }
     }
@@ -234,6 +281,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         DevLogger.info("Lifecycle", "MainActivity.onDestroy")
+        runCatching { unregisterReceiver(screenOffReceiver) }
         super.onDestroy()
     }
 
@@ -393,6 +441,9 @@ private fun NovaBrowserRoot(
     val tabGroups by viewModel.tabGroups.collectAsStateWithLifecycle()
     val proxyStatus by viewModel.proxyStatus.collectAsStateWithLifecycle()
     val vpnStatus by viewModel.vpnStatus.collectAsStateWithLifecycle()
+    val dnsHealth by viewModel.dnsHealth.collectAsStateWithLifecycle()
+    val proxyHealth by viewModel.proxyHealth.collectAsStateWithLifecycle()
+    val rssStatuses by viewModel.rssStatuses.collectAsStateWithLifecycle()
     val proxyTesting by viewModel.proxyTesting.collectAsStateWithLifecycle()
     val proxyTestResult by viewModel.proxyTestResult.collectAsStateWithLifecycle()
     val snackbarMsg by viewModel.snackbar.collectAsStateWithLifecycle()
@@ -425,6 +476,15 @@ private fun NovaBrowserRoot(
     val pdfViewerState by viewModel.pdfViewerState.collectAsStateWithLifecycle()
     val panicDialogVisible by viewModel.panicDialogVisible.collectAsStateWithLifecycle()
     val webpageDownloadState by viewModel.webpageDownloadState.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val flightRadarState by viewModel.flightRadarState.collectAsStateWithLifecycle()
+    val indiaStocksState by viewModel.indiaStocksState.collectAsStateWithLifecycle()
+    val usStocksState by viewModel.usStocksState.collectAsStateWithLifecycle()
+    val trainStatusState by viewModel.trainStatusState.collectAsStateWithLifecycle()
+    val siteSettingsState by viewModel.siteSettingsState.collectAsStateWithLifecycle()
+    val pendingOsPermission by viewModel.pendingOsPermission.collectAsStateWithLifecycle()
+    val siteDataStoreEntries by viewModel.siteDataStoreEntries.collectAsStateWithLifecycle()
+    val siteDataStoreLoading by viewModel.siteDataStoreLoading.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -437,6 +497,8 @@ private fun NovaBrowserRoot(
         }.getOrDefault(SecurityGuard.SecurityStatus())
     }
     var rootWarningDismissed by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var showOverlayPermissionDialog by remember { mutableStateOf(false) }
     var pendingCrashReport by remember {
         mutableStateOf(
             if (DevLogger.isEnabled()) CrashReporter.getPendingReport(activity) else null
@@ -458,13 +520,51 @@ private fun NovaBrowserRoot(
         }
     }
 
-    // Request POST_NOTIFICATIONS on Android 13+ when starting foreground download/media services
-    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val ensureNotificationPermission: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!granted) notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    val barAtBottom = settings.effectiveBarAtBottom
+
+    // Track notification permission state and refresh when returning from Android Settings
+    var notificationPermissionGranted by remember {
+        mutableStateOf(NovaNotificationHelper.hasSystemPermission(context))
+    }
+    DisposableEffect(activity.lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationPermissionGranted = NovaNotificationHelper.hasSystemPermission(context)
+            }
         }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+
+    // Request POST_NOTIFICATIONS on Android 13+ ONLY when user turns Notifications ON in Settings
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationPermissionGranted = granted && NovaNotificationHelper.hasSystemPermission(context)
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            viewModel.showMessage("Notifications are blocked. Open system settings to allow them.")
+        }
+    }
+
+    // Persistent SAF folder picker for Download Location
+    val downloadFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            viewModel.setCustomDownloadFolder(uri)
+        }
+    }
+    val downloadFolderAccessible = remember(settings.downloadFolderUri, currentScreen) {
+        settings.downloadFolderUri.isBlank() || DownloadStorageHelper.hasValidTreeAccess(context, settings.downloadFolderUri)
+    }
+
+    // Request site-triggered Android runtime permissions only after the user taps Allow
+    val osPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.isNotEmpty() && results.values.all { it }
+        viewModel.onOsPermissionResult(allGranted)
+    }
+    LaunchedEffect(pendingOsPermission) {
+        val req = pendingOsPermission ?: return@LaunchedEffect
+        activity.suppressAutoLockBriefly(30_000L)
+        osPermissionLauncher.launch(req.permissions.toTypedArray())
     }
 
     // PDF file picker for built-in PDF Viewer
@@ -600,7 +700,10 @@ private fun NovaBrowserRoot(
                             activity = activity,
                             title = "Unlock Nova Browser",
                             subtitle = "Confirm your identity to continue",
-                            onSuccess = { viewModel.unlockApp() },
+                            onSuccess = {
+                                activity.markAppUnlockedForScreenSession()
+                                viewModel.unlockApp()
+                            },
                             onError = { viewModel.showMessage(it) }
                         )
                     }
@@ -614,7 +717,7 @@ private fun NovaBrowserRoot(
                         NovaDrawerContent(
                             currentScreen = currentScreen,
                             adBlockedTotal = settings.totalBlockedAds,
-                            showHomeItem = settings.oneHandedMode,
+                            showHomeItem = barAtBottom,
                             onGoHome = { viewModel.loadUrlInActiveTab(NOVA_HOME_URL) },
                             onNewTab = { viewModel.openNewTab(isIncognito = false) },
                             onNewIncognitoTab = { viewModel.openNewTab(isIncognito = true) },
@@ -669,6 +772,16 @@ private fun NovaBrowserRoot(
                             onDownloadWebpage = { viewModel.openWebpageDownloadDialog() },
                             onOpenPageTools = { viewModel.openPageTools(true) },
                             onTranslatePage = { viewModel.translateCurrentPage() },
+                            onOpenFloatingWindow = {
+                                if (Settings.canDrawOverlays(context)) {
+                                    val targetUrl = activeTab.url.takeIf { it != NOVA_HOME_URL && UrlUtils.isSafeNavigableUrl(it) }
+                                        ?: settings.searchEngine.homeUrl()
+                                    FloatingBrowserService.start(context, targetUrl)
+                                    viewModel.showMessage("Floating window opened.")
+                                } else {
+                                    showOverlayPermissionDialog = true
+                                }
+                            },
                             onPanicClick = { viewModel.showPanicDialog(true) },
                             onCloseDrawer = { scope.launch { drawerState.close() } }
                         )
@@ -686,7 +799,7 @@ private fun NovaBrowserRoot(
                                                 .navigationBarsPadding()
                                                 .padding(
                                                     bottom = if (!isInPipMode && customVideoView == null) {
-                                                        if (settings.oneHandedMode) 110.dp else 58.dp
+                                                        if (barAtBottom) 110.dp else 12.dp
                                                     } else 0.dp
                                                 )
                                         )
@@ -694,7 +807,7 @@ private fun NovaBrowserRoot(
                                     topBar = {
                                         if (!isInPipMode && customVideoView == null) {
                                             Column {
-                                                if (!settings.oneHandedMode) {
+                                                if (!barAtBottom) {
                                                     NovaTopBar(
                                                         activeTab = activeTab,
                                                         tabCount = tabs.size,
@@ -709,6 +822,18 @@ private fun NovaBrowserRoot(
                                                         onSwipeTab = { delta -> viewModel.swipeSwitchTab(delta) },
                                                         onVoiceSearchClick = launchVoiceSearch,
                                                         onQrScanClick = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
+                                                        onBackClick = { viewModel.goBack() },
+                                                        onForwardClick = { viewModel.goForward() },
+                                                        onHomeClick = { viewModel.loadUrlInActiveTab(NOVA_HOME_URL) },
+                                                        onReloadOrStopClick = {
+                                                            if (tabs.isEmpty() || activeTab.url == NOVA_HOME_URL) {
+                                                                viewModel.refreshHomeContent()
+                                                                viewModel.refreshWidgets()
+                                                            } else {
+                                                                viewModel.reloadOrStop()
+                                                            }
+                                                        },
+                                                        onExitClick = { showExitDialog = true },
                                                         addressFocusRequester = addressFocusRequester
                                                     )
                                                 } else {
@@ -740,19 +865,20 @@ private fun NovaBrowserRoot(
                                         }
                                     }
                                 ) { innerPadding ->
-                                    // WebView sits inside a fixed container above the bottom bar and NEVER resizes during scroll.
+                                    // WebView sits inside a fixed container and NEVER resizes during scroll.
+                                    // Normal mode has no bottom bar; one-handed mode reserves fixed space for the bottom address + nav bar.
                                     val webContentModifier = if (!isInPipMode && customVideoView == null) {
                                         Modifier
                                             .fillMaxSize()
                                             .navigationBarsPadding()
-                                            .padding(bottom = if (settings.oneHandedMode) 103.dp else 52.dp)
+                                            .padding(bottom = if (barAtBottom) 103.dp else 0.dp)
                                     } else {
                                         Modifier.fillMaxSize()
                                     }
                                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                                         Box(modifier = webContentModifier) {
                                         when {
-                                            activeTab.url == NOVA_HOME_URL -> {
+                                            tabs.isEmpty() || activeTab.url == NOVA_HOME_URL -> {
                                                 HomeScreen(
                                                     isIncognito = activeTab.isIncognito,
                                                     settings = settings,
@@ -766,10 +892,20 @@ private fun NovaBrowserRoot(
                                                     onQrScan = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
                                                     onAddSpeedDial = { t, u -> scope.launch { viewModel.repo.addSpeedDial(t, u) } },
                                                     onDeleteSpeedDial = { d -> scope.launch { viewModel.repo.deleteSpeedDial(d) } },
-                                                    onRefreshHome = { viewModel.refreshHomeContent() },
+                                                    onRefreshHome = {
+                                                        viewModel.refreshHomeContent()
+                                                        viewModel.refreshWidgets()
+                                                    },
                                                     onChangeCity = { viewModel.updateWeatherCity(it) },
                                                     onOpenRssSettings = { viewModel.navigateTo(BrowserScreen.SETTINGS) },
-                                                    onOpenNetwork = { viewModel.navigateTo(BrowserScreen.NETWORK) }
+                                                    onOpenNetwork = { viewModel.navigateTo(BrowserScreen.NETWORK) },
+                                                    onUpdateNotes = { viewModel.updateHomeNotes(it) },
+                                                    isOnline = isOnline,
+                                                    flightRadarState = flightRadarState,
+                                                    indiaStocksState = indiaStocksState,
+                                                    usStocksState = usStocksState,
+                                                    trainStatusState = trainStatusState,
+                                                    onRefreshWidgets = { viewModel.refreshWidgets() }
                                                 )
                                             }
                                             activeTab.rendererCrashed -> {
@@ -864,7 +1000,7 @@ private fun NovaBrowserRoot(
                                         }
 
                                         // Optional edge-only horizontal swipe strips (OFF by default; never steal vertical or diagonal scrolls)
-                                        if (settings.swipeBackForwardEnabled && !isInPipMode && customVideoView == null && activeTab.url != NOVA_HOME_URL) {
+                                        if (settings.swipeBackForwardEnabled && !isInPipMode && customVideoView == null && tabs.isNotEmpty() && activeTab.url != NOVA_HOME_URL) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomStart)
@@ -892,12 +1028,14 @@ private fun NovaBrowserRoot(
                                         }
                                         }
 
-                                        // Fixed bottom bar: never hides, slides, or triggers WebView resize/recomposition on scroll.
-                                        if (!isInPipMode && customVideoView == null) {
-                                            val toolbarActions = remember(settings.customToolbarButtons) {
-                                                settings.toolbarActions()
-                                            }
-                                            Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                                        // Bottom overlay: AutoScrollBar (when active) and bottom address + nav bar (Bottom position or One-handed mode).
+                                        if (!isInPipMode && customVideoView == null && (autoScrollActive || barAtBottom)) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .let { if (!barAtBottom) it.navigationBarsPadding() else it }
+                                            ) {
                                                 AnimatedVisibility(visible = autoScrollActive, enter = fadeIn(), exit = fadeOut()) {
                                                     AutoScrollBar(
                                                         speed = settings.autoScrollSpeed,
@@ -907,7 +1045,7 @@ private fun NovaBrowserRoot(
                                                         onStop = { viewModel.stopAutoScroll() }
                                                     )
                                                 }
-                                                if (settings.oneHandedMode) {
+                                                if (barAtBottom) {
                                                     NovaOneHandedBottomBar(
                                                         activeTab = activeTab,
                                                         tabCount = tabs.size,
@@ -915,7 +1053,16 @@ private fun NovaBrowserRoot(
                                                         onMenuClick = { scope.launch { drawerState.open() } },
                                                         onBackClick = { viewModel.goBack() },
                                                         onForwardClick = { viewModel.goForward() },
-                                                        onReloadOrStopClick = { viewModel.reloadOrStop() },
+                                                        onHomeClick = { viewModel.loadUrlInActiveTab(NOVA_HOME_URL) },
+                                                        onReloadOrStopClick = {
+                                                            if (tabs.isEmpty() || activeTab.url == NOVA_HOME_URL) {
+                                                                viewModel.refreshHomeContent()
+                                                                viewModel.refreshWidgets()
+                                                            } else {
+                                                                viewModel.reloadOrStop()
+                                                            }
+                                                        },
+                                                        onExitClick = { showExitDialog = true },
                                                         onAddressSubmit = { viewModel.onAddressSubmit(it) },
                                                         onQueryChanged = { viewModel.onQueryChanged(it) },
                                                         onTabSwitcherClick = {
@@ -926,21 +1073,6 @@ private fun NovaBrowserRoot(
                                                         onVoiceSearchClick = launchVoiceSearch,
                                                         onQrScanClick = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
                                                         addressFocusRequester = addressFocusRequester
-                                                    )
-                                                } else {
-                                                    NovaBottomBar(
-                                                        actions = toolbarActions,
-                                                        tabCount = tabs.size,
-                                                        canGoBack = activeTab.canGoBack,
-                                                        canGoForward = activeTab.canGoForward,
-                                                        isLoading = activeTab.isLoading,
-                                                        isHome = activeTab.url == NOVA_HOME_URL,
-                                                        autoScrollActive = autoScrollActive,
-                                                        blueLightActive = settings.blueLightFilterEnabled,
-                                                        onActionClick = { act ->
-                                                            ensureNotificationPermission()
-                                                            viewModel.executeToolbarAction(act)
-                                                        }
                                                     )
                                                 }
                                             }
@@ -1019,12 +1151,10 @@ private fun NovaBrowserRoot(
                                 wifiOnly = settings.downloadsWifiOnly,
                                 onToggleWifiOnly = { v -> scope.launch { viewModel.repo.updateSettings { it.copy(downloadsWifiOnly = v) } } },
                                 onEnqueueUrl = { url ->
-                                    ensureNotificationPermission()
                                     viewModel.enqueueDirectUrlDownload(url)
                                 },
                                 onPauseDownload = { viewModel.pauseDownload(it) },
                                 onResumeDownload = {
-                                    ensureNotificationPermission()
                                     viewModel.resumeDownload(it)
                                 },
                                 onCancelDownload = { viewModel.cancelDownload(it) },
@@ -1076,11 +1206,15 @@ private fun NovaBrowserRoot(
                                 whitelist = adWhitelist,
                                 proxyStatus = proxyStatus,
                                 vpnStatus = vpnStatus,
+                                dnsHealth = dnsHealth,
+                                proxyHealth = proxyHealth,
                                 proxyTesting = proxyTesting,
                                 proxyTestResult = proxyTestResult,
                                 onUpdateSettings = { t -> scope.launch { viewModel.repo.updateSettings(t) } },
                                 onAddWhitelist = { h -> scope.launch { viewModel.repo.addWhitelistHost(h) } },
                                 onRemoveWhitelist = { h -> scope.launch { viewModel.repo.removeWhitelistHost(h) } },
+                                onSaveAndTestDns = { mode, url -> viewModel.saveAndTestDns(mode, url) },
+                                onSaveAndTestProxy = { proto, h, p, u, pw -> viewModel.saveAndTestProxy(proto, h, p, u, pw) },
                                 onTestProxy = { viewModel.testProxy() },
                                 onImportWgConfigFile = { wgConfigLauncher.launch(arrayOf("text/*", "*/*")) },
                                 onToggleVpn = onRequestVpnToggle,
@@ -1090,13 +1224,28 @@ private fun NovaBrowserRoot(
                             BrowserScreen.SETTINGS -> AllSettingsScreen(
                                 settings = settings,
                                 rssFeeds = rssFeeds,
+                                rssStatuses = rssStatuses,
                                 onUpdateSettings = { t -> scope.launch { viewModel.repo.updateSettings(t) } },
+                                onAppLockToggled = { enabled ->
+                                    scope.launch {
+                                        viewModel.repo.updateSettings { it.copy(appLockEnabled = enabled) }
+                                        if (enabled) {
+                                            activity.markAppUnlockedForScreenSession()
+                                            viewModel.unlockApp()
+                                        }
+                                    }
+                                },
                                 onPickWallpaper = { wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                 onClearWallpaper = { scope.launch { viewModel.repo.updateSettings { it.copy(homeWallpaperUri = "") } } },
                                 onChangeWeatherCity = { viewModel.updateWeatherCity(it) },
-                                onAddRssFeed = { n, u -> scope.launch { viewModel.repo.addRssFeed(n, u); viewModel.refreshHomeContent() } },
+                                onDiscoverAndAddRssFeed = { n, u -> viewModel.discoverAndAddRssFeed(n, u) },
+                                onTestRssFeed = { f -> viewModel.testRssFeed(f) },
                                 onToggleRssFeed = { f, en -> scope.launch { viewModel.repo.updateRssFeed(f.copy(enabled = en)); viewModel.refreshHomeContent() } },
                                 onDeleteRssFeed = { f -> scope.launch { viewModel.repo.deleteRssFeed(f); viewModel.refreshHomeContent() } },
+                                onUpdateHomeWidgets = { widgets -> viewModel.updateHomeWidgets(widgets) },
+                                onUpdateWidgetConfig = { sk, ins, uss, tk, tn, wz ->
+                                    viewModel.updateWidgetConfig(sk, ins, uss, tk, tn, wz)
+                                },
                                 onOpenDefaultBrowserSettings = { activity.openDefaultBrowserSettings() },
                                 onOpenSitePermissions = { viewModel.navigateTo(BrowserScreen.SITE_PERMISSIONS) },
                                 onOpenPasswords = {
@@ -1123,10 +1272,35 @@ private fun NovaBrowserRoot(
                                 onOpenGestures = { viewModel.navigateTo(BrowserScreen.GESTURES) },
                                 onOpenSplitScreen = { viewModel.navigateTo(BrowserScreen.SPLIT_SCREEN) },
                                 onPanicWipe = { viewModel.showPanicDialog(true) },
-                                onExportBackup = { exportBackupLauncher.launch("nova_browser_backup.json") },
+                                onExportBackup = { viewModel.exportBackupToConfiguredFolder() },
                                 onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                                 onClearAllData = { viewModel.clearAllData() },
                                 onOpenAbout = { viewModel.navigateTo(BrowserScreen.ABOUT) },
+                                onPickDownloadFolder = {
+                                    activity.suppressAutoLockBriefly(30_000L)
+                                    val initialUri = settings.downloadFolderUri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                    downloadFolderLauncher.launch(initialUri)
+                                },
+                                onResetDownloadFolder = { viewModel.resetDownloadFolder() },
+                                downloadFolderAccessible = downloadFolderAccessible,
+                                notificationPermissionGranted = notificationPermissionGranted,
+                                onToggleNotificationsMaster = { enabled ->
+                                    scope.launch { viewModel.repo.updateSettings { it.copy(notificationsEnabled = enabled) } }
+                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        val granted = NovaNotificationHelper.hasSystemPermission(context)
+                                        notificationPermissionGranted = granted
+                                        if (!granted) {
+                                            activity.suppressAutoLockBriefly(30_000L)
+                                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    } else {
+                                        notificationPermissionGranted = NovaNotificationHelper.hasSystemPermission(context)
+                                    }
+                                },
+                                onOpenNotificationSystemSettings = {
+                                    activity.suppressAutoLockBriefly(30_000L)
+                                    NovaNotificationHelper.openAppNotificationSettings(context)
+                                },
                                 onBack = { viewModel.goBackToBrowser() }
                             )
 
@@ -1158,9 +1332,20 @@ private fun NovaBrowserRoot(
                                 onBack = { viewModel.goBackToBrowser() }
                             )
 
-                            BrowserScreen.SITE_PERMISSIONS -> SitePermissionsScreen(
-                                permissions = sitePermissions,
-                                onDelete = { p -> scope.launch { viewModel.repo.deleteSitePermission(p) } },
+                            BrowserScreen.SITE_PERMISSIONS -> SiteSettingsScreen(
+                                state = siteSettingsState,
+                                dataStoreEntries = siteDataStoreEntries,
+                                dataStoreLoading = siteDataStoreLoading,
+                                currentPageUrl = activeTab.url,
+                                onSetPermDefault = { type, def -> viewModel.setSitePermDefault(type, def) },
+                                onSetSitePermRule = { host, type, v -> viewModel.setSitePermRule(host, type, v) },
+                                onResetAllPermRules = { type -> viewModel.resetAllSitePermRules(type) },
+                                onSetContentDefault = { type, en -> viewModel.setSiteContentDefault(type, en) },
+                                onSetSiteContentOverride = { host, type, v -> viewModel.setSiteContentOverride(host, type, v) },
+                                onResetAllContentRules = { type -> viewModel.resetAllSiteContentRules(type) },
+                                onRefreshDataStore = { viewModel.refreshSiteDataStore() },
+                                onDeleteSingleSiteData = { entry -> viewModel.deleteSingleSiteData(entry) },
+                                onDeleteAllSiteData = { viewModel.deleteAllSiteDataStore() },
                                 onBack = { viewModel.navigateTo(BrowserScreen.SETTINGS) }
                             )
 
@@ -1361,7 +1546,6 @@ private fun NovaBrowserRoot(
                         onVideoSpeedChange = { viewModel.setActiveVideoSpeed(it) },
                         onSkipMedia = { viewModel.skipActiveMedia(it) },
                         onDownloadDetectedMedia = { media ->
-                            ensureNotificationPermission()
                             viewModel.enqueueDownload(media.url, "", "", media.mimeType, 0L)
                         },
                         onPanicClick = { viewModel.showPanicDialog(true) }
@@ -1398,6 +1582,55 @@ private fun NovaBrowserRoot(
                     PanicConfirmDialog(
                         onConfirm = { viewModel.performPanicWipe() },
                         onDismiss = { viewModel.showPanicDialog(false) }
+                    )
+                }
+
+                if (showExitDialog) {
+                    ExitConfirmDialog(
+                        onClearAllDataAndExit = {
+                            showExitDialog = false
+                            viewModel.clearAllDataForExit {
+                                activity.finishAndRemoveTask()
+                            }
+                        },
+                        onCloseOnly = {
+                            showExitDialog = false
+                            activity.finishAndRemoveTask()
+                        },
+                        onDismiss = { showExitDialog = false }
+                    )
+                }
+
+                if (showOverlayPermissionDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showOverlayPermissionDialog = false },
+                        title = { Text("Display over other apps") },
+                        text = {
+                            Text("Allow Nova Browser to display over other apps so you can open pages in a floating window that you can drag, resize, and minimise to a bubble.")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showOverlayPermissionDialog = false
+                                    runCatching {
+                                        val intent = Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        viewModel.showMessage("Could not open overlay permission settings.")
+                                    }
+                                }
+                            ) {
+                                Text("Open Settings")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showOverlayPermissionDialog = false }) {
+                                Text("Cancel")
+                            }
+                        }
                     )
                 }
 

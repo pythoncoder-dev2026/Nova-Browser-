@@ -326,6 +326,9 @@ interface DataUsageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: SiteDataUsageEntity)
 
+    @Query("DELETE FROM site_data_usage WHERE host = :host")
+    suspend fun deleteForHost(host: String)
+
     @Query("DELETE FROM site_data_usage")
     suspend fun clearAll()
 }

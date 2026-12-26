@@ -19,6 +19,8 @@ import com.python.Nova.MainActivity
 import com.python.Nova.NovaApplication
 import com.python.Nova.R
 import com.python.Nova.logging.DevLogger
+import com.python.Nova.model.NovaSettings
+import com.python.Nova.notification.NovaNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,8 +28,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -57,6 +62,7 @@ class FastDownloadService : Service() {
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val pauseFlags = ConcurrentHashMap<Long, Boolean>()
     private val cancelFlags = ConcurrentHashMap<Long, Boolean>()
+    @Volatile private var cachedSettings: NovaSettings = NovaSettings()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -68,10 +74,17 @@ class FastDownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        scope.launch {
+            runCatching {
+                (application as NovaApplication).repository.settings.collect { s ->
+                    cachedSettings = s
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForeground("Preparing downloads...", 0, true)
+        ensureForeground("Download running", 0, true)
         when (intent?.action) {
             ACTION_START_QUEUE, ACTION_RESUME -> {
                 val targetId = intent.getLongExtra(EXTRA_DOWNLOAD_ID, -1L)
@@ -165,6 +178,8 @@ class FastDownloadService : Service() {
     private suspend fun runDownload(downloadId: Long, maxParts: Int) {
         val repo = (application as NovaApplication).repository
         val item = repo.getDownloadById(downloadId) ?: return
+        val currentSettings = runCatching { repo.settings.first() }.getOrDefault(cachedSettings)
+        cachedSettings = currentSettings
         val targetFile = if (item.localPath.isNotBlank()) {
             File(item.localPath)
         } else {
@@ -230,6 +245,33 @@ class FastDownloadService : Service() {
         }
 
         result.onSuccess { finalBytes ->
+            val savedResult = runCatching {
+                DownloadStorageHelper.saveFileToConfiguredFolder(
+                    context = this@FastDownloadService,
+                    source = targetFile,
+                    displayName = item.fileName,
+                    mimeType = item.mimeType,
+                    customTreeUri = currentSettings.downloadFolderUri
+                )
+            }.getOrNull()
+
+            if (savedResult != null) {
+                DownloadStorageHelper.rememberSavedUri(
+                    this@FastDownloadService,
+                    targetFile.absolutePath,
+                    savedResult.uri
+                )
+            }
+            val destLabel = DownloadStorageHelper.describeSaveDestination(
+                customTreeUri = currentSettings.downloadFolderUri,
+                customLabel = currentSettings.downloadFolderLabel,
+                usedFallback = savedResult?.usedFallback == true
+            )
+            val fallbackWarning = savedResult?.warningMessage.orEmpty()
+            if (fallbackWarning.isNotBlank()) {
+                _warnings.tryEmit(fallbackWarning)
+            }
+
             repo.updateDownload(
                 item.copy(
                     localPath = targetFile.absolutePath,
@@ -239,10 +281,20 @@ class FastDownloadService : Service() {
                     partCount = partCount,
                     isPaused = false,
                     status = "Completed",
-                    errorMessage = ""
+                    errorMessage = fallbackWarning
                 )
             )
-            updateNotification("Completed: ${item.fileName}", 100, false)
+            val notifId = NOTIF_COMPLETE_BASE_ID + (downloadId % 1000L).toInt()
+            NovaNotificationHelper.postDownloadComplete(
+                context = this@FastDownloadService,
+                settings = cachedSettings,
+                notificationId = notifId,
+                title = "Download complete",
+                body = "${savedResult?.savedDisplayName ?: item.fileName} • $destLabel"
+            )
+            if (cachedSettings.notificationsEnabled && cachedSettings.notifyDownloadProgress) {
+                updateNotification("Completed: ${item.fileName}", 100, false)
+            }
         }.onFailure { err ->
             val msg = err.message ?: "Network error"
             DevLogger.error(
@@ -261,7 +313,14 @@ class FastDownloadService : Service() {
                 partCount,
                 msg
             )
-            updateNotification("Download failed: ${item.fileName}", 0, false)
+            val notifId = NOTIF_COMPLETE_BASE_ID + (downloadId % 1000L).toInt()
+            NovaNotificationHelper.postDownloadComplete(
+                context = this@FastDownloadService,
+                settings = cachedSettings,
+                notificationId = notifId,
+                title = "Download failed",
+                body = "${item.fileName}: $msg"
+            )
         }
     }
 
@@ -449,17 +508,7 @@ class FastDownloadService : Service() {
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Fast Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Multi-part download progress and status"
-            }
-            nm.createNotificationChannel(channel)
-        }
+        NovaNotificationHelper.ensureChannels(this)
     }
 
     private fun buildNotification(text: String, progress: Int, indeterminate: Boolean): Notification {
@@ -469,15 +518,18 @@ class FastDownloadService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val showProgress = cachedSettings.notificationsEnabled && cachedSettings.notifyDownloadProgress
+        val builder = NotificationCompat.Builder(this, NovaNotificationHelper.CHANNEL_DOWNLOAD_PROGRESS)
             .setSmallIcon(R.drawable.nova_app_logo)
-            .setContentTitle("Nova Fast Downloader")
-            .setContentText(text)
-            .setOngoing(indeterminate || progress < 100)
-            .setProgress(100, progress, indeterminate)
+            .setContentTitle(if (showProgress) "Nova Fast Downloader" else "Nova Browser")
+            .setContentText(if (showProgress) text else "Download service active")
+            .setOngoing(true)
             .setContentIntent(openIntent)
             .setSilent(true)
-            .build()
+        if (showProgress) {
+            builder.setProgress(100, progress, indeterminate)
+        }
+        return builder.build()
     }
 
     private fun ensureForeground(text: String, progress: Int, indeterminate: Boolean) {
@@ -490,8 +542,10 @@ class FastDownloadService : Service() {
     }
 
     private fun updateNotification(text: String, progress: Int, indeterminate: Boolean) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification(text, progress, indeterminate))
+        if (!cachedSettings.notificationsEnabled || !cachedSettings.notifyDownloadProgress) return
+        if (!NovaNotificationHelper.hasSystemPermission(this)) return
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.notify(NOTIF_ID, buildNotification(text, progress, indeterminate)) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -502,8 +556,8 @@ class FastDownloadService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "nova_fast_downloads"
         private const val NOTIF_ID = 2104
+        private const val NOTIF_COMPLETE_BASE_ID = 3100
         private const val MIN_MULTIPART_BYTES = 1_048_576L // 1 MB threshold
 
         const val ACTION_START_QUEUE = "com.python.Nova.download.START_QUEUE"
@@ -514,6 +568,9 @@ class FastDownloadService : Service() {
 
         private val _speedMap = MutableStateFlow<Map<Long, Long>>(emptyMap())
         val speedBytesPerSec: StateFlow<Map<Long, Long>> = _speedMap.asStateFlow()
+
+        private val _warnings = MutableSharedFlow<String>(extraBufferCapacity = 8)
+        val warnings: SharedFlow<String> = _warnings.asSharedFlow()
 
         private val BLOCKED_YOUTUBE_HOSTS = setOf(
             "youtube.com",

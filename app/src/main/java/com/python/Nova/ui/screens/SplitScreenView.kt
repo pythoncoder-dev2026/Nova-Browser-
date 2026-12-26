@@ -245,7 +245,10 @@ private fun SplitPane(
                             singleLine = true,
                             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+                                imeAction = ImeAction.Go
+                            ),
                             keyboardActions = KeyboardActions(onGo = {
                                 val resolved = UrlUtils.resolveInput(input, searchEngine)
                                 onNavigate(resolved)

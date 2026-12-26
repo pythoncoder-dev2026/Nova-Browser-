@@ -68,7 +68,15 @@ data class NovaStrings(
     val sleepingTabLabel: String,
     val tapToRestore: String,
     val oneHandedMode: String,
-    val oneHandedModeDesc: String
+    val oneHandedModeDesc: String,
+    val openInFloatingWindow: String,
+    val exit: String,
+    val exitTitle: String,
+    val exitBody: String,
+    val exitClearAllData: String,
+    val exitCloseOnly: String,
+    val onlineLabel: String,
+    val offlineLabel: String
 )
 
 val EnglishStrings = NovaStrings(
@@ -97,7 +105,7 @@ val EnglishStrings = NovaStrings(
     pageTools = "Page tools",
     userScripts = "User scripts",
     userAgent = "User agent",
-    networkMenu = "Network (DNS / Proxy / VPN)",
+    networkMenu = "Privacy & Network",
     allSettings = "All settings",
     panicButton = "Panic button",
     panicTitle = "Close tabs & clear data?",
@@ -134,7 +142,15 @@ val EnglishStrings = NovaStrings(
     sleepingTabLabel = "Sleeping (RAM saved)",
     tapToRestore = "Tap to restore",
     oneHandedMode = "One-handed mode",
-    oneHandedModeDesc = "Moves address bar, menu, and tabs to the bottom"
+    oneHandedModeDesc = "Moves address bar and navigation buttons to the bottom",
+    openInFloatingWindow = "Open in floating window",
+    exit = "Exit",
+    exitTitle = "Exit Nova Browser?",
+    exitBody = "Choose whether to clear your browsing data before closing. Bookmarks, saved passwords, media vault, and settings are always kept.",
+    exitClearAllData = "Clear all data",
+    exitCloseOnly = "Close",
+    onlineLabel = "Online",
+    offlineLabel = "Offline"
 )
 
 val HindiStrings = NovaStrings(
@@ -163,7 +179,7 @@ val HindiStrings = NovaStrings(
     pageTools = "पेज टूल्स",
     userScripts = "यूज़र स्क्रिप्ट",
     userAgent = "यूज़र एजेंट",
-    networkMenu = "नेटवर्क (DNS / Proxy / VPN)",
+    networkMenu = "गोपनीयता और नेटवर्क",
     allSettings = "सभी सेटिंग्स",
     panicButton = "पैनिक बटन",
     panicTitle = "टैब बंद करें और डेटा साफ़ करें?",
@@ -200,7 +216,15 @@ val HindiStrings = NovaStrings(
     sleepingTabLabel = "स्लीपिंग (RAM सुरक्षित)",
     tapToRestore = "पुनः खोलने के लिए टैप करें",
     oneHandedMode = "एक हाथ से मोड",
-    oneHandedModeDesc = "एड्रेस बार, मेनू और टैब को नीचे लाता है"
+    oneHandedModeDesc = "एड्रेस बार और नेविगेशन बटन को नीचे लाता है",
+    openInFloatingWindow = "फ़्लोटिंग विंडो में खोलें",
+    exit = "बाहर निकलें",
+    exitTitle = "Nova Browser बंद करें?",
+    exitBody = "बंद करने से पहले ब्राउज़िंग डेटा साफ़ करना चुनें। बुकमार्क, पासवर्ड, मीडिया वॉल्ट और सेटिंग्स सुरक्षित रहेंगी।",
+    exitClearAllData = "सभी डेटा साफ़ करें",
+    exitCloseOnly = "बंद करें",
+    onlineLabel = "ऑनलाइन",
+    offlineLabel = "ऑफ़लाइन"
 )
 
 fun stringsFor(language: AppLanguage): NovaStrings = when (language) {

@@ -20,10 +20,12 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Refresh
@@ -65,10 +67,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.python.Nova.browser.PageTranslator
 import com.python.Nova.data.db.RssFeedEntity
+import com.python.Nova.download.DownloadStorageHelper
+import com.python.Nova.model.AddressBarPosition
 import com.python.Nova.model.AppLanguage
+import com.python.Nova.model.FeedDiscoveryResult
+import com.python.Nova.model.HomeWidgetType
 import com.python.Nova.model.NovaSettings
+import com.python.Nova.model.RssConnectionState
 import com.python.Nova.model.SearchEngine
 import com.python.Nova.model.ThemeMode
+import com.python.Nova.ui.components.AddRssFeedDialog
+import com.python.Nova.ui.components.HomeWidgetsManagerSection
+import com.python.Nova.ui.components.RssFeedListRow
 import com.python.Nova.ui.components.SubScreenScaffoldHeader
 import com.python.Nova.ui.theme.LocalNovaStrings
 import com.python.Nova.ui.theme.NovaDanger
@@ -78,13 +88,25 @@ import kotlinx.coroutines.launch
 fun AllSettingsScreen(
     settings: NovaSettings,
     rssFeeds: List<RssFeedEntity>,
+    rssStatuses: Map<Long, RssConnectionState> = emptyMap(),
     onUpdateSettings: ((NovaSettings) -> NovaSettings) -> Unit,
+    onAppLockToggled: (Boolean) -> Unit = { v -> onUpdateSettings { it.copy(appLockEnabled = v) } },
     onPickWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onChangeWeatherCity: (String) -> Unit,
-    onAddRssFeed: (name: String, url: String) -> Unit,
+    onDiscoverAndAddRssFeed: suspend (name: String, url: String) -> Result<FeedDiscoveryResult>,
+    onTestRssFeed: (RssFeedEntity) -> Unit,
     onToggleRssFeed: (RssFeedEntity, Boolean) -> Unit,
     onDeleteRssFeed: (RssFeedEntity) -> Unit,
+    onUpdateHomeWidgets: (List<HomeWidgetType>) -> Unit,
+    onUpdateWidgetConfig: (
+        stocksApiKey: String?,
+        indianStockSymbols: String?,
+        usStockSymbols: String?,
+        trainApiKey: String?,
+        trainNumberInput: String?,
+        worldClockZones: String?
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onOpenDefaultBrowserSettings: () -> Unit,
     onOpenSitePermissions: () -> Unit,
     onOpenPasswords: () -> Unit,
@@ -99,6 +121,12 @@ fun AllSettingsScreen(
     onImportBackup: () -> Unit,
     onClearAllData: () -> Unit,
     onOpenAbout: () -> Unit,
+    onPickDownloadFolder: () -> Unit = {},
+    onResetDownloadFolder: () -> Unit = {},
+    downloadFolderAccessible: Boolean = true,
+    notificationPermissionGranted: Boolean = true,
+    onToggleNotificationsMaster: (Boolean) -> Unit = { v -> onUpdateSettings { it.copy(notificationsEnabled = v) } },
+    onOpenNotificationSystemSettings: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val strings = LocalNovaStrings.current
@@ -271,6 +299,28 @@ fun AllSettingsScreen(
                             valueRange = 0.05f..0.6f
                         )
                     }
+                    Text("Address bar position", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        AddressBarPosition.entries.forEach { pos ->
+                            FilterChip(
+                                selected = settings.addressBarPosition == pos,
+                                onClick = { onUpdateSettings { it.copy(addressBarPosition = pos) } },
+                                label = { Text(pos.label) },
+                                modifier = Modifier.testTag(
+                                    if (pos == AddressBarPosition.TOP) "address_bar_pos_top" else "address_bar_pos_bottom"
+                                )
+                            )
+                        }
+                    }
+                    Text(
+                        if (settings.oneHandedMode) {
+                            "One-handed mode is currently using Bottom. Turning it off restores ${settings.addressBarPosition.label}."
+                        } else {
+                            "Moves the address bar, tab button, and navigation buttons together."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     ToggleRow(
                         strings.oneHandedMode,
                         strings.oneHandedModeDesc,
@@ -308,6 +358,119 @@ fun AllSettingsScreen(
                         value = settings.autoScrollSpeed,
                         onValueChange = { s -> onUpdateSettings { it.copy(autoScrollSpeed = s.coerceIn(0.5f, 8.0f)) } },
                         valueRange = 0.5f..8.0f
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Download location", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        settings.downloadFolderLabel.ifBlank { DownloadStorageHelper.DEFAULT_FOLDER_LABEL },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (!downloadFolderAccessible && settings.downloadFolderUri.isNotBlank()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    if (!downloadFolderAccessible && settings.downloadFolderUri.isNotBlank()) {
+                        Text(
+                            "Folder was deleted or access was lost. Downloads will fall back to ${DownloadStorageHelper.DEFAULT_FOLDER_LABEL}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onPickDownloadFolder,
+                            modifier = Modifier.weight(1f).testTag("pick_download_folder_button")
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Choose folder")
+                        }
+                        if (settings.downloadFolderUri.isNotBlank()) {
+                            TextButton(
+                                onClick = onResetDownloadFolder,
+                                modifier = Modifier.testTag("reset_download_folder_button")
+                            ) {
+                                Text("Reset to default")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Notifications
+            item {
+                SettingsCard("Notifications") {
+                    ToggleRow(
+                        title = "Enable notifications",
+                        subtitle = "Master switch for Nova Browser notifications",
+                        checked = settings.notificationsEnabled,
+                        modifier = Modifier.testTag("notif_master_switch")
+                    ) { enabled ->
+                        onToggleNotificationsMaster(enabled)
+                    }
+                    if (settings.notificationsEnabled && !notificationPermissionGranted) {
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(
+                                        Icons.Outlined.Notifications,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        "Notifications are blocked in Android system settings.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenNotificationSystemSettings,
+                                    modifier = Modifier.fillMaxWidth().testTag("open_notif_settings_button")
+                                ) {
+                                    Text("Open system settings")
+                                }
+                            }
+                        }
+                    }
+                    ToggleRow(
+                        title = "Download progress",
+                        subtitle = "Show live percentage while downloading",
+                        checked = settings.notifyDownloadProgress,
+                        enabled = settings.notificationsEnabled,
+                        modifier = Modifier.testTag("notif_download_progress_switch")
+                    ) { v ->
+                        onUpdateSettings { it.copy(notifyDownloadProgress = v) }
+                    }
+                    ToggleRow(
+                        title = "Download complete",
+                        subtitle = "Alert when a download finishes or fails",
+                        checked = settings.notifyDownloadComplete,
+                        enabled = settings.notificationsEnabled,
+                        modifier = Modifier.testTag("notif_download_complete_switch")
+                    ) { v ->
+                        onUpdateSettings { it.copy(notifyDownloadComplete = v) }
+                    }
+                    ToggleRow(
+                        title = "Other alerts",
+                        subtitle = "Webpage saves, screenshots, and exports",
+                        checked = settings.notifyOtherAlerts,
+                        enabled = settings.notificationsEnabled,
+                        modifier = Modifier.testTag("notif_other_alerts_switch")
+                    ) { v ->
+                        onUpdateSettings { it.copy(notifyOtherAlerts = v) }
+                    }
+                    Text(
+                        "When turned off, downloads still work. Android requires a minimal ongoing notification only while foreground services run (downloads, background audio, VPN, floating window).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -397,8 +560,8 @@ fun AllSettingsScreen(
                     ToggleRow("JavaScript", "Disable for maximum privacy", settings.javaScriptEnabled) { v ->
                         onUpdateSettings { it.copy(javaScriptEnabled = v) }
                     }
-                    ToggleRow("App lock (Biometrics)", "Require unlock when opening Nova", settings.appLockEnabled) { v ->
-                        onUpdateSettings { it.copy(appLockEnabled = v) }
+                    ToggleRow("App lock (Biometrics)", "Locks again only after your phone screen locks", settings.appLockEnabled) { v ->
+                        onAppLockToggled(v)
                     }
                     ToggleRow("Lock private bookmarks", "Require biometrics to open folder", settings.privateBookmarksLocked) { v ->
                         onUpdateSettings { it.copy(privateBookmarksLocked = v) }
@@ -421,10 +584,13 @@ fun AllSettingsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Element rules")
                         }
-                        OutlinedButton(onClick = onOpenSitePermissions, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = onOpenSitePermissions,
+                            modifier = Modifier.weight(1f).testTag("open_site_settings_button")
+                        ) {
                             Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Permissions")
+                            Text("Site settings", maxLines = 1)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -469,24 +635,27 @@ fun AllSettingsScreen(
                         onUpdateSettings { it.copy(rssEnabled = v) }
                     }
                     rssFeeds.forEach { feed ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Outlined.RssFeed, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(feed.name, style = MaterialTheme.typography.titleSmall)
-                                Text(feed.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                            Switch(checked = feed.enabled, onCheckedChange = { onToggleRssFeed(feed, it) })
-                            IconButton(onClick = { onDeleteRssFeed(feed) }) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Delete feed", modifier = Modifier.size(18.dp))
-                            }
-                        }
+                        RssFeedListRow(
+                            feed = feed,
+                            status = rssStatuses[feed.id],
+                            onTest = { onTestRssFeed(feed) },
+                            onToggle = { onToggleRssFeed(feed, it) },
+                            onDelete = { onDeleteRssFeed(feed) }
+                        )
                     }
-                    OutlinedButton(onClick = { showAddRss = true }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { showAddRss = true }, modifier = Modifier.fillMaxWidth().testTag("open_add_rss_dialog")) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Add RSS Feed")
                     }
+                    HomeWidgetsManagerSection(
+                        activeWidgets = settings.homeWidgets(),
+                        onUpdateWidgets = onUpdateHomeWidgets
+                    )
+                    WidgetDataConfigSection(
+                        settings = settings,
+                        onSave = onUpdateWidgetConfig
+                    )
                 }
             }
 
@@ -523,26 +692,9 @@ fun AllSettingsScreen(
     }
 
     if (showAddRss) {
-        var name by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("https://") }
-        AlertDialog(
-            onDismissRequest = { showAddRss = false },
-            title = { Text("Add RSS Feed") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Feed name") }, singleLine = true)
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("HTTPS RSS/Atom URL") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (name.isNotBlank() && url.startsWith("https://")) {
-                        onAddRssFeed(name.trim(), url.trim())
-                        showAddRss = false
-                    }
-                }) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { showAddRss = false }) { Text("Cancel") } }
+        AddRssFeedDialog(
+            onDiscoverAndAdd = onDiscoverAndAddRssFeed,
+            onDismiss = { showAddRss = false }
         )
     }
 
@@ -586,12 +738,119 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun WidgetDataConfigSection(
+    settings: NovaSettings,
+    onSave: (
+        stocksApiKey: String?,
+        indianStockSymbols: String?,
+        usStockSymbols: String?,
+        trainApiKey: String?,
+        trainNumberInput: String?,
+        worldClockZones: String?
+    ) -> Unit
+) {
+    var zonesInput by remember(settings.worldClockZones) { mutableStateOf(settings.worldClockZones) }
+    var stocksKeyInput by remember(settings.stocksApiKey) { mutableStateOf(settings.stocksApiKey) }
+    var indiaSymbolsInput by remember(settings.indianStockSymbols) { mutableStateOf(settings.indianStockSymbols) }
+    var usSymbolsInput by remember(settings.usStockSymbols) { mutableStateOf(settings.usStockSymbols) }
+    var trainKeyInput by remember(settings.trainApiKey) { mutableStateOf(settings.trainApiKey) }
+    var trainNoInput by remember(settings.trainNumberInput) { mutableStateOf(settings.trainNumberInput) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        Text("Widget data sources", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        Text(
+            "Nova never shows fake data. Flight Radar uses OpenSky live airspace. For Stocks and Indian Train Status, enter your own API keys or use the official links on each widget.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = zonesInput,
+            onValueChange = { zonesInput = it },
+            label = { Text("World clock zones (comma separated)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = stocksKeyInput,
+            onValueChange = { stocksKeyInput = it },
+            label = { Text("Alpha Vantage API key (India & US Stocks)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = indiaSymbolsInput,
+            onValueChange = { indiaSymbolsInput = it },
+            label = { Text("India stock symbols (e.g. RELIANCE.BSE,TCS.BSE)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = usSymbolsInput,
+            onValueChange = { usSymbolsInput = it },
+            label = { Text("US stock symbols (e.g. AAPL,GOOGL,MSFT)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = trainKeyInput,
+            onValueChange = { trainKeyInput = it },
+            label = { Text("RapidAPI key (Indian Train Status)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = trainNoInput,
+            onValueChange = { trainNoInput = it.filter(Char::isDigit).take(5) },
+            label = { Text("5-digit Indian train number") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            onClick = {
+                onSave(
+                    stocksKeyInput.trim(),
+                    indiaSymbolsInput.trim(),
+                    usSymbolsInput.trim(),
+                    trainKeyInput.trim(),
+                    trainNoInput.trim(),
+                    zonesInput.trim()
+                )
+            },
+            modifier = Modifier.fillMaxWidth().testTag("save_widget_config_button")
+        ) {
+            Text("Save & Refresh Widgets")
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onChange: (Boolean) -> Unit
+) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onChange,
+            modifier = modifier
+        )
     }
 }

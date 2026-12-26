@@ -405,15 +405,23 @@ class LocalProxyServer(
     }
 
     suspend fun testProxyConnection(cfg: NovaSettings): Result<String> = withContext(Dispatchers.IO) {
+        if (cfg.proxyProtocol == ProxyProtocol.OFF) {
+            return@withContext Result.failure(IllegalStateException("Proxy is off"))
+        }
         runCatching {
             val start = System.currentTimeMillis()
             openTunnel("example.com", 443, cfg).use { sock ->
                 val elapsed = System.currentTimeMillis() - start
                 if (!sock.isConnected) throw IllegalStateException("Socket did not connect")
-                "Connected successfully via ${buildModeLabel(cfg)} in ${elapsed}ms"
+                clearErrorIfNeeded()
+                "Connected via ${cfg.proxyProtocol.label} (${elapsed}ms)"
             }
+        }.onFailure { err ->
+            reportError(err.message ?: "Proxy connection failed")
         }
     }
+
+    suspend fun testDohConnection(dohUrl: String): Result<String> = dohResolver.testDohConnection(dohUrl)
 
     private fun basicProxyAuth(cfg: NovaSettings): String? {
         if (cfg.proxyUsername.isEmpty()) return null

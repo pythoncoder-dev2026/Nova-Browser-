@@ -28,8 +28,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.BufferedReader
 import java.io.StringReader
+import java.util.concurrent.TimeUnit
 
 class NovaVpnService : Service() {
 
@@ -38,6 +41,16 @@ class NovaVpnService : Service() {
     private var tunnel: Tunnel? = null
     private var statsJob: Job? = null
 
+    @Volatile
+    private var verifying = false
+
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -45,12 +58,13 @@ class NovaVpnService : Service() {
         tunnel = object : Tunnel {
             override fun getName(): String = "nova_wg0"
             override fun onStateChange(newState: Tunnel.State) {
-                val up = newState == Tunnel.State.UP
-                _vpnStatus.value = _vpnStatus.value.copy(
-                    isRunning = up,
-                    isConnecting = false,
-                    statusText = if (up) "Connected (Nova Browser only)" else "Disconnected"
-                )
+                if (newState == Tunnel.State.DOWN && !verifying) {
+                    _vpnStatus.value = _vpnStatus.value.copy(
+                        isRunning = false,
+                        isConnecting = false,
+                        statusText = if (_vpnStatus.value.error != null) _vpnStatus.value.statusText else "Disconnected"
+                    )
+                }
             }
         }
     }
@@ -59,12 +73,37 @@ class NovaVpnService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val configText = intent.getStringExtra(EXTRA_CONFIG).orEmpty()
-                startForeground(NOTIFICATION_ID, buildNotification("Connecting WireGuard…"))
+                startForeground(NOTIFICATION_ID, buildNotification("Testing WireGuard tunnel…"))
                 connectTunnel(configText)
             }
             ACTION_STOP -> disconnectTunnel()
         }
         return START_NOT_STICKY
+    }
+
+    private fun verifyTunnelReachability(): Result<String> {
+        val urls = listOf(
+            "https://clients3.google.com/generate_204",
+            "https://1.1.1.1/cdn-cgi/trace"
+        )
+        var lastErr: Throwable? = null
+        for (url in urls) {
+            val res = runCatching {
+                val start = System.currentTimeMillis()
+                val req = Request.Builder().url(url).get().build()
+                probeClient.newCall(req).execute().use { resp ->
+                    val elapsed = System.currentTimeMillis() - start
+                    if (resp.code in 200..399) {
+                        "Connected • verified (${elapsed}ms)"
+                    } else {
+                        throw IllegalStateException("Probe HTTP ${resp.code}")
+                    }
+                }
+            }
+            if (res.isSuccess) return res
+            lastErr = res.exceptionOrNull()
+        }
+        return Result.failure(lastErr ?: IllegalStateException("Tunnel connectivity check failed"))
     }
 
     private fun connectTunnel(rawConfig: String) {
@@ -80,7 +119,8 @@ class NovaVpnService : Service() {
             return
         }
 
-        _vpnStatus.value = VpnStatus(isConnecting = true, statusText = "Connecting…")
+        verifying = true
+        _vpnStatus.value = VpnStatus(isRunning = false, isConnecting = true, statusText = "Testing tunnel…", error = null)
 
         scope.launch {
             runCatching {
@@ -104,24 +144,34 @@ class NovaVpnService : Service() {
                 val endpointLabel = parsed.peers.firstOrNull()?.endpoint?.map { it.toString() }?.orElse("Configured Peer") ?: "Peer"
                 backend?.setState(tunnel!!, Tunnel.State.UP, scopedConfig)
 
-                DevLogger.info("VPN", "WireGuard tunnel connected")
+                // Wait briefly for WireGuard handshake before probing real connectivity through the tunnel.
+                delay(700L)
+                val probe = verifyTunnelReachability()
+                if (probe.isFailure) {
+                    val errMsg = probe.exceptionOrNull()?.message ?: "Handshake or connectivity test failed"
+                    throw IllegalStateException(errMsg)
+                }
+
+                verifying = false
+                DevLogger.info("VPN", "WireGuard tunnel verified and connected")
                 _vpnStatus.value = VpnStatus(
                     isRunning = true,
                     isConnecting = false,
-                    statusText = "Connected (Nova Browser only)",
+                    statusText = probe.getOrDefault("Connected (verified)"),
                     endpoint = endpointLabel,
                     error = null
                 )
                 updateNotification("Connected • $endpointLabel")
-                startStatsLoop()
+                startStatsLoop(endpointLabel)
             }.onFailure { err ->
-                // Fail-closed: report explicit error status and do not silently pretend VPN is active.
+                verifying = false
+                runCatching { tunnel?.let { backend?.setState(it, Tunnel.State.DOWN, null) } }
                 val msg = err.message ?: "Failed to bring up WireGuard tunnel"
                 DevLogger.error("VPN", "WireGuard error: $msg", throwable = err)
                 _vpnStatus.value = VpnStatus(
                     isRunning = false,
                     isConnecting = false,
-                    statusText = "VPN Error (Blocked / Inactive)",
+                    statusText = "Connection failed",
                     error = msg
                 )
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -130,9 +180,11 @@ class NovaVpnService : Service() {
         }
     }
 
-    private fun startStatsLoop() {
+    private fun startStatsLoop(endpointLabel: String) {
         statsJob?.cancel()
         statsJob = scope.launch {
+            var tick = 0
+            var consecutiveFailures = 0
             while (isActive) {
                 runCatching {
                     val t = tunnel ?: return@runCatching
@@ -143,6 +195,35 @@ class NovaVpnService : Service() {
                             txBytes = stats.totalTx()
                         )
                     }
+                    tick++
+                    if (tick % 4 == 0) {
+                        val probe = verifyTunnelReachability()
+                        if (probe.isSuccess) {
+                            consecutiveFailures = 0
+                            if (!_vpnStatus.value.isRunning || _vpnStatus.value.error != null) {
+                                _vpnStatus.value = _vpnStatus.value.copy(
+                                    isRunning = true,
+                                    isConnecting = false,
+                                    statusText = probe.getOrDefault("Connected (verified)"),
+                                    error = null
+                                )
+                                updateNotification("Connected • $endpointLabel")
+                            }
+                        } else {
+                            consecutiveFailures++
+                            val errMsg = probe.exceptionOrNull()?.message ?: "Connection dropped"
+                            if (consecutiveFailures >= 1) {
+                                DevLogger.warn("VPN", "Tunnel health probe failed: $errMsg")
+                                _vpnStatus.value = _vpnStatus.value.copy(
+                                    isRunning = false,
+                                    isConnecting = false,
+                                    statusText = "Connection dropped",
+                                    error = errMsg
+                                )
+                                updateNotification("Connection dropped")
+                            }
+                        }
+                    }
                 }
                 delay(2000L)
             }
@@ -150,6 +231,7 @@ class NovaVpnService : Service() {
     }
 
     private fun disconnectTunnel() {
+        verifying = false
         statsJob?.cancel()
         scope.launch {
             runCatching {
@@ -167,6 +249,7 @@ class NovaVpnService : Service() {
     }
 
     override fun onDestroy() {
+        verifying = false
         statsJob?.cancel()
         runCatching { tunnel?.let { backend?.setState(it, Tunnel.State.DOWN, null) } }
         scope.cancel()

@@ -1,7 +1,9 @@
 package com.python.Nova.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -22,17 +24,15 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.VpnKey
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,13 +48,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.python.Nova.browser.UrlUtils
 import com.python.Nova.data.db.AdWhitelistEntity
+import com.python.Nova.model.BlockerLevel
+import com.python.Nova.model.ConnectionHealth
 import com.python.Nova.model.DnsMode
+import com.python.Nova.model.HealthStatus
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.ProxyProtocol
 import com.python.Nova.model.ProxyStatus
@@ -72,11 +78,15 @@ fun NetworkSettingsScreen(
     whitelist: List<AdWhitelistEntity>,
     proxyStatus: ProxyStatus,
     vpnStatus: VpnStatus,
+    dnsHealth: ConnectionHealth,
+    proxyHealth: ConnectionHealth,
     proxyTesting: Boolean,
     proxyTestResult: String?,
     onUpdateSettings: ((NovaSettings) -> NovaSettings) -> Unit,
     onAddWhitelist: (String) -> Unit,
     onRemoveWhitelist: (String) -> Unit,
+    onSaveAndTestDns: (DnsMode, String) -> Unit,
+    onSaveAndTestProxy: (ProxyProtocol, String, Int, String, String) -> Unit,
     onTestProxy: () -> Unit,
     onImportWgConfigFile: () -> Unit,
     onToggleVpn: (Boolean) -> Unit,
@@ -84,12 +94,27 @@ fun NetworkSettingsScreen(
 ) {
     val currentHost = UrlUtils.extractHost(currentPageUrl)
     var newWhitelistHost by remember { mutableStateOf("") }
+    var customBlockInput by remember(settings.customBlockHosts) { mutableStateOf(settings.customBlockHosts) }
+    var customAllowInput by remember(settings.customAllowHosts) { mutableStateOf(settings.customAllowHosts) }
     var dohInput by remember(settings.customDohUrl) { mutableStateOf(settings.customDohUrl) }
     var proxyHostInput by remember(settings.proxyHost) { mutableStateOf(settings.proxyHost) }
     var proxyPortInput by remember(settings.proxyPort) { mutableStateOf(settings.proxyPort.toString()) }
     var proxyUserInput by remember(settings.proxyUsername) { mutableStateOf(settings.proxyUsername) }
     var proxyPassInput by remember(settings.proxyPassword) { mutableStateOf(settings.proxyPassword) }
     var wgConfigInput by remember(settings.vpnConfigText) { mutableStateOf(settings.vpnConfigText) }
+
+    val vpnHealth = when {
+        vpnStatus.isConnecting -> ConnectionHealth(HealthStatus.TESTING, vpnStatus.statusText.ifBlank { "Testing tunnel…" })
+        vpnStatus.error != null -> ConnectionHealth(HealthStatus.FAILED, vpnStatus.error)
+        vpnStatus.isRunning -> ConnectionHealth(
+            HealthStatus.CONNECTED,
+            buildString {
+                append(vpnStatus.statusText.ifBlank { "Connected" })
+                append(" • ↓${UrlUtils.formatBytes(vpnStatus.rxBytes)} ↑${UrlUtils.formatBytes(vpnStatus.txBytes)}")
+            }
+        )
+        else -> ConnectionHealth(HealthStatus.OFF, vpnStatus.statusText.ifBlank { "Disconnected" })
+    }
 
     Scaffold(
         topBar = {
@@ -140,7 +165,7 @@ fun NetworkSettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Ad & Tracker Blocker", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "${settings.totalBlockedAds} blocked • $bundledHostCount bundled hosts",
+                                    "$bundledHostCount rules • Engine: ${settings.searchEngine.displayName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -150,28 +175,150 @@ fun NetworkSettingsScreen(
                                 onCheckedChange = { enabled -> onUpdateSettings { it.copy(adBlockEnabled = enabled) } }
                             )
                         }
+
+                        // Stats summary row (shown only inside Privacy & Network)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("${settings.totalBlockedAds}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    Text("Ads blocked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("${settings.totalBlockedTrackers}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = NovaEmerald)
+                                    Text("Trackers blocked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Card(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("${settings.totalBlockedAds + settings.totalBlockedTrackers}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("Total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+
+                        // Separate toggles for Ads and Trackers
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Block ads", style = MaterialTheme.typography.titleSmall)
+                                Text("Blocks ad networks and popunder domains", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = settings.blockAdsEnabled,
+                                enabled = settings.adBlockEnabled,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(blockAdsEnabled = v) } }
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Block trackers", style = MaterialTheme.typography.titleSmall)
+                                Text("Blocks analytics, telemetry, and cross-site pixels", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = settings.blockTrackersEnabled,
+                                enabled = settings.adBlockEnabled,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(blockTrackersEnabled = v) } }
+                            )
+                        }
+
+                        // Basic / Strict level selector
+                        Text("Blocking level", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BlockerLevel.entries.forEach { level ->
+                                FilterChip(
+                                    selected = settings.blockerLevel == level,
+                                    enabled = settings.adBlockEnabled,
+                                    onClick = { onUpdateSettings { it.copy(blockerLevel = level) } },
+                                    label = { Text(level.label) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (settings.blockerLevel == BlockerLevel.STRICT) {
+                                "Strict adds extra telemetry, social pixels, and aggressive ad hosts."
+                            } else {
+                                "Basic blocks common ads and trackers while maximizing site compatibility."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        // Custom Block & Allow lists
+                        OutlinedTextField(
+                            value = customBlockInput,
+                            onValueChange = { customBlockInput = it },
+                            label = { Text("Custom block list (one domain per line)") },
+                            placeholder = { Text("ads.example.com") },
+                            minLines = 2,
+                            maxLines = 4,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            modifier = Modifier.fillMaxWidth().testTag("custom_block_list_input")
+                        )
+                        OutlinedTextField(
+                            value = customAllowInput,
+                            onValueChange = { customAllowInput = it },
+                            label = { Text("Custom allow list (always permitted)") },
+                            placeholder = { Text("cdn.example.com") },
+                            minLines = 2,
+                            maxLines = 4,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            modifier = Modifier.fillMaxWidth().testTag("custom_allow_list_input")
+                        )
+                        Button(
+                            onClick = {
+                                onUpdateSettings {
+                                    it.copy(
+                                        customBlockHosts = customBlockInput.trim(),
+                                        customAllowHosts = customAllowInput.trim()
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("save_custom_blocker_lists")
+                        ) {
+                            Text("Save custom lists")
+                        }
+
+                        // Per-site exceptions (whitelist)
+                        Text("Per-site exceptions", style = MaterialTheme.typography.titleSmall)
                         if (currentHost != null) {
                             val isWl = whitelist.any { it.host == currentHost }
                             OutlinedButton(
                                 onClick = { if (isWl) onRemoveWhitelist(currentHost) else onAddWhitelist(currentHost) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(if (isWl) "Re-enable blocker on $currentHost" else "Whitelist current site ($currentHost)")
+                                Text(if (isWl) "Re-enable blocker on $currentHost" else "Pause blocker on $currentHost")
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = newWhitelistHost,
                                 onValueChange = { newWhitelistHost = it },
-                                label = { Text("Whitelist domain") },
+                                label = { Text("Add site exception") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(onClick = {
                                 val h = newWhitelistHost.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
                                 if (h.isNotBlank()) { onAddWhitelist(h); newWhitelistHost = "" }
                             }) {
-                                Icon(Icons.Outlined.Add, contentDescription = "Add whitelist domain")
+                                Icon(Icons.Outlined.Add, contentDescription = "Add site exception")
                             }
                         }
                         whitelist.forEach { entry ->
@@ -181,7 +328,7 @@ fun NetworkSettingsScreen(
                             ) {
                                 Text(entry.host, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                                 IconButton(onClick = { onRemoveWhitelist(entry.host) }) {
-                                    Icon(Icons.Outlined.Delete, contentDescription = "Remove whitelist", modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Remove site exception", modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -193,19 +340,28 @@ fun NetworkSettingsScreen(
             item {
                 Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Outlined.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(10.dp))
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text("Private DNS (DoH)", style = MaterialTheme.typography.titleMedium)
                                 Text("Routed via in-app 127.0.0.1 proxy + ProxyController", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            if (settings.dnsMode != DnsMode.OFF) {
+                                IconButton(
+                                    onClick = { onSaveAndTestDns(settings.dnsMode, dohInput.trim()) },
+                                    modifier = Modifier.testTag("retest_dns_button")
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = "Test DNS", modifier = Modifier.size(18.dp))
+                                }
+                            }
                         }
+                        ConnectionHealthRow(health = dnsHealth, testTag = "dns_status_dot")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DnsMode.entries.forEach { mode ->
                                 FilterChip(
                                     selected = settings.dnsMode == mode,
-                                    onClick = { onUpdateSettings { it.copy(dnsMode = mode) } },
+                                    onClick = { onSaveAndTestDns(mode, dohInput.trim()) },
                                     label = { Text(mode.label.substringBefore(" ")) }
                                 )
                             }
@@ -216,10 +372,21 @@ fun NetworkSettingsScreen(
                                 onValueChange = { dohInput = it },
                                 label = { Text("DNS-over-HTTPS URL") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                modifier = Modifier.fillMaxWidth().testTag("custom_doh_input")
                             )
-                            Button(onClick = { onUpdateSettings { it.copy(customDohUrl = dohInput.trim()) } }) {
-                                Text("Save DoH URL")
+                            Button(
+                                onClick = { onSaveAndTestDns(DnsMode.CUSTOM, dohInput.trim()) },
+                                enabled = dnsHealth.status != HealthStatus.TESTING,
+                                modifier = Modifier.testTag("save_test_doh_button")
+                            ) {
+                                if (dnsHealth.status == HealthStatus.TESTING) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Testing…")
+                                } else {
+                                    Text("Save & Test DoH")
+                                }
                             }
                         }
                     }
@@ -230,16 +397,34 @@ fun NetworkSettingsScreen(
             item {
                 Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Outlined.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(10.dp))
-                            Text("User Proxy", style = MaterialTheme.typography.titleMedium)
+                            Text("User Proxy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            if (settings.proxyProtocol != ProxyProtocol.OFF) {
+                                IconButton(
+                                    onClick = { onTestProxy() },
+                                    enabled = !proxyTesting,
+                                    modifier = Modifier.testTag("retest_proxy_button")
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = "Test Proxy", modifier = Modifier.size(18.dp))
+                                }
+                            }
                         }
+                        ConnectionHealthRow(health = proxyHealth, testTag = "proxy_status_dot")
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ProxyProtocol.entries.forEach { proto ->
                                 FilterChip(
                                     selected = settings.proxyProtocol == proto,
-                                    onClick = { onUpdateSettings { it.copy(proxyProtocol = proto) } },
+                                    onClick = {
+                                        onSaveAndTestProxy(
+                                            proto,
+                                            proxyHostInput.trim(),
+                                            proxyPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 8080,
+                                            proxyUserInput,
+                                            proxyPassInput
+                                        )
+                                    },
                                     label = { Text(proto.label) }
                                 )
                             }
@@ -251,6 +436,7 @@ fun NetworkSettingsScreen(
                                     onValueChange = { proxyHostInput = it },
                                     label = { Text("Host") },
                                     singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                     modifier = Modifier.weight(2f)
                                 )
                                 OutlinedTextField(
@@ -267,6 +453,7 @@ fun NetworkSettingsScreen(
                                 onValueChange = { proxyUserInput = it },
                                 label = { Text("Username (optional)") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
@@ -275,35 +462,29 @@ fun NetworkSettingsScreen(
                                 label = { Text("Password (optional)") },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Button(onClick = {
-                                    onUpdateSettings {
-                                        it.copy(
-                                            proxyHost = proxyHostInput.trim(),
-                                            proxyPort = proxyPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 8080,
-                                            proxyUsername = proxyUserInput,
-                                            proxyPassword = proxyPassInput
-                                        )
-                                    }
-                                }) { Text("Apply") }
-                                OutlinedButton(
+                                Button(
+                                    enabled = !proxyTesting,
                                     onClick = {
-                                        onUpdateSettings {
-                                            it.copy(
-                                                proxyHost = proxyHostInput.trim(),
-                                                proxyPort = proxyPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 8080,
-                                                proxyUsername = proxyUserInput,
-                                                proxyPassword = proxyPassInput
-                                            )
-                                        }
-                                        onTestProxy()
+                                        onSaveAndTestProxy(
+                                            settings.proxyProtocol,
+                                            proxyHostInput.trim(),
+                                            proxyPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 8080,
+                                            proxyUserInput,
+                                            proxyPassInput
+                                        )
                                     },
+                                    modifier = Modifier.testTag("apply_test_proxy_button")
+                                ) { Text("Save & Test") }
+                                OutlinedButton(
+                                    onClick = { onTestProxy() },
                                     enabled = !proxyTesting
                                 ) {
                                     if (proxyTesting) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    else Text("Test Proxy")
+                                    else Text("Test Again")
                                 }
                             }
                             proxyTestResult?.let { res ->
@@ -338,35 +519,7 @@ fun NetworkSettingsScreen(
                             )
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(
-                                imageVector = when {
-                                    vpnStatus.isRunning -> Icons.Rounded.CheckCircle
-                                    vpnStatus.error != null -> Icons.Rounded.Warning
-                                    else -> Icons.Outlined.Security
-                                },
-                                contentDescription = null,
-                                tint = when {
-                                    vpnStatus.isRunning -> NovaEmerald
-                                    vpnStatus.error != null -> NovaDanger
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = buildString {
-                                    append(vpnStatus.statusText)
-                                    if (vpnStatus.isRunning) {
-                                        append(" • ↓${UrlUtils.formatBytes(vpnStatus.rxBytes)} ↑${UrlUtils.formatBytes(vpnStatus.txBytes)}")
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        vpnStatus.error?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = NovaDanger)
-                        }
+                        ConnectionHealthRow(health = vpnHealth, testTag = "vpn_status_dot")
 
                         OutlinedButton(onClick = onImportWgConfigFile, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Outlined.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -381,10 +534,16 @@ fun NetworkSettingsScreen(
                             placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...\n\n[Peer]\nPublicKey = ...\nEndpoint = ...") },
                             minLines = 5,
                             maxLines = 9,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Button(onClick = { onUpdateSettings { it.copy(vpnConfigText = wgConfigInput) } }) {
-                            Text("Save WireGuard config")
+                        Button(onClick = {
+                            onUpdateSettings { it.copy(vpnConfigText = wgConfigInput) }
+                            if (vpnStatus.isRunning || vpnStatus.isConnecting) {
+                                onToggleVpn(true)
+                            }
+                        }) {
+                            Text(if (vpnStatus.isRunning || vpnStatus.isConnecting) "Save & Reconnect" else "Save WireGuard config")
                         }
                     }
                 }
@@ -392,5 +551,49 @@ fun NetworkSettingsScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+}
+
+@Composable
+private fun ConnectionHealthRow(
+    health: ConnectionHealth,
+    testTag: String
+) {
+    val dotColor = when (health.status) {
+        HealthStatus.CONNECTED -> NovaEmerald
+        HealthStatus.FAILED -> NovaDanger
+        HealthStatus.TESTING, HealthStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    }
+    val textColor = when (health.status) {
+        HealthStatus.CONNECTED -> NovaEmerald
+        HealthStatus.FAILED -> NovaDanger
+        HealthStatus.TESTING, HealthStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val label = when (health.status) {
+        HealthStatus.OFF -> health.detail.ifBlank { "Off" }
+        HealthStatus.TESTING -> health.detail.ifBlank { "Testing…" }
+        HealthStatus.CONNECTED -> health.detail.ifBlank { "Connected" }
+        HealthStatus.FAILED -> health.detail.ifBlank { "Connection failed" }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

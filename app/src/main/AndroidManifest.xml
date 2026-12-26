@@ -24,6 +24,9 @@
     <!-- Self-update from configured GitHub Releases repo (verified before install) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Floating browser overlay window (user grants "Display over other apps" when tapping feature) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
@@ -122,6 +125,16 @@
             android:name=".media.MediaPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Floating overlay browser window -->
+        <service
+            android:name=".floating.FloatingBrowserService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-requested floating browser window overlay" />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

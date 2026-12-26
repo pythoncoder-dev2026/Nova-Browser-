@@ -110,6 +110,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -128,6 +129,8 @@ import androidx.compose.material.icons.outlined.SwipeDown
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -161,6 +164,11 @@ fun NovaTopBar(
     onSwipeTab: (Int) -> Unit,
     onVoiceSearchClick: () -> Unit,
     onQrScanClick: () -> Unit,
+    onBackClick: () -> Unit = {},
+    onForwardClick: () -> Unit = {},
+    onHomeClick: () -> Unit = {},
+    onReloadOrStopClick: () -> Unit = {},
+    onExitClick: () -> Unit = {},
     addressFocusRequester: FocusRequester? = null
 ) {
     val isHome = activeTab.url == NOVA_HOME_URL
@@ -201,18 +209,24 @@ fun NovaTopBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(44.dp)
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onDragEnd = {
-                                if (dragAccum > 120f) onSwipeTab(-1)
-                                else if (dragAccum < -120f) onSwipeTab(1)
-                                dragAccum = 0f
-                            },
-                            onHorizontalDrag = { _, dragAmount ->
-                                dragAccum += dragAmount
+                    .let { base ->
+                        if (!isFocused) {
+                            base.pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dragAccum = 0f },
+                                    onDragEnd = {
+                                        if (dragAccum > 120f) onSwipeTab(-1)
+                                        else if (dragAccum < -120f) onSwipeTab(1)
+                                        dragAccum = 0f
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        dragAccum += dragAmount
+                                    }
+                                )
                             }
-                        )
+                        } else {
+                            base
+                        }
                     }
                     .testTag("address_bar"),
                 shape = RoundedCornerShape(22.dp),
@@ -273,7 +287,10 @@ fun NovaTopBar(
                                 color = MaterialTheme.colorScheme.onSurface
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Go
+                            ),
                             keyboardActions = KeyboardActions(
                                 onGo = {
                                     if (textValue.isNotBlank()) {
@@ -355,31 +372,22 @@ fun NovaTopBar(
                     }
                 }
             }
-
-            // Tab count button
-            IconButton(
-                onClick = onTabSwitcherClick,
-                modifier = Modifier.testTag("tab_switcher_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .border(
-                            width = 1.8.dp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            shape = RoundedCornerShape(7.dp)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (tabCount > 99) "∞" else "$tabCount",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
         }
+
+        // Fixed navigation row: Back, Forward, Home, Refresh/Stop, Exit, right beside Tab count button
+        NovaNavButtonsRow(
+            tabCount = tabCount,
+            canGoBack = activeTab.canGoBack || !isHome,
+            canGoForward = activeTab.canGoForward,
+            isLoading = activeTab.isLoading,
+            isHome = isHome,
+            onBackClick = onBackClick,
+            onForwardClick = onForwardClick,
+            onHomeClick = onHomeClick,
+            onReloadOrStopClick = onReloadOrStopClick,
+            onExitClick = onExitClick,
+            onTabSwitcherClick = onTabSwitcherClick
+        )
 
         // Suggestions dropdown
         AnimatedVisibility(
@@ -538,6 +546,142 @@ fun NovaBottomBar(
 }
 
 @Composable
+fun NovaNavButtonsRow(
+    tabCount: Int,
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    isLoading: Boolean,
+    isHome: Boolean,
+    onBackClick: () -> Unit,
+    onForwardClick: () -> Unit,
+    onHomeClick: () -> Unit,
+    onReloadOrStopClick: () -> Unit,
+    onExitClick: () -> Unit,
+    onTabSwitcherClick: () -> Unit,
+    showMenuButton: Boolean = false,
+    onMenuClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalNovaStrings.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showMenuButton) {
+            NavPillButton(
+                icon = Icons.Rounded.MoreVert,
+                contentDesc = "Open menu drawer",
+                enabled = true,
+                tint = MaterialTheme.colorScheme.onSurface,
+                testTag = "onehand_menu_button",
+                onClick = onMenuClick
+            )
+        }
+        NavPillButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDesc = strings.back,
+            enabled = canGoBack,
+            tint = if (canGoBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+            testTag = "nav_back_button",
+            onClick = onBackClick
+        )
+        NavPillButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowForward,
+            contentDesc = strings.forward,
+            enabled = canGoForward,
+            tint = if (canGoForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+            testTag = "nav_forward_button",
+            onClick = onForwardClick
+        )
+        NavPillButton(
+            icon = if (isHome) Icons.Rounded.Home else Icons.Outlined.Home,
+            contentDesc = strings.home,
+            enabled = true,
+            tint = if (isHome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            testTag = "nav_home_button",
+            onClick = onHomeClick
+        )
+        NavPillButton(
+            icon = if (isLoading && !isHome) Icons.Rounded.Close else Icons.Rounded.Refresh,
+            contentDesc = if (isLoading && !isHome) strings.stop else strings.reload,
+            enabled = true,
+            tint = MaterialTheme.colorScheme.onSurface,
+            testTag = "nav_reload_button",
+            onClick = onReloadOrStopClick
+        )
+        NavPillButton(
+            icon = Icons.Rounded.PowerSettingsNew,
+            contentDesc = strings.exit,
+            enabled = true,
+            tint = NovaDanger,
+            testTag = "nav_exit_button",
+            onClick = onExitClick
+        )
+        IconButton(
+            onClick = onTabSwitcherClick,
+            modifier = Modifier.testTag("tab_switcher_button")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .background(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .border(
+                        width = 1.6.dp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(8.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (tabCount > 99) "∞" else "$tabCount",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavPillButton(
+    icon: ImageVector,
+    contentDesc: String,
+    enabled: Boolean,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (enabled) 0.72f else 0.25f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDesc,
+                tint = tint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+@Composable
 fun NovaOneHandedBottomBar(
     activeTab: BrowserTab,
     tabCount: Int,
@@ -545,7 +689,9 @@ fun NovaOneHandedBottomBar(
     onMenuClick: () -> Unit,
     onBackClick: () -> Unit,
     onForwardClick: () -> Unit,
+    onHomeClick: () -> Unit = {},
     onReloadOrStopClick: () -> Unit,
+    onExitClick: () -> Unit = {},
     onAddressSubmit: (String) -> Unit,
     onQueryChanged: (String) -> Unit,
     onTabSwitcherClick: () -> Unit,
@@ -633,55 +779,35 @@ fun NovaOneHandedBottomBar(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
 
-            // Primary thumb row: Back, Forward, Search/Address bar (remaining width), Reload/Stop
-            // When focused, expands the address bar full width with Clear, Mic, and QR inline.
+            // Address bar row at bottom in one-handed mode
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!isFocused) {
-                    IconButton(
-                        onClick = onBackClick,
-                        enabled = canGoBack,
-                        modifier = Modifier.testTag("onehand_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = strings.back,
-                            tint = if (canGoBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                        )
-                    }
-                    IconButton(
-                        onClick = onForwardClick,
-                        enabled = canGoForward,
-                        modifier = Modifier.testTag("onehand_forward")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = strings.forward,
-                            tint = if (canGoForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                        )
-                    }
-                }
-
                 Surface(
                     modifier = Modifier
                         .weight(1f)
                         .height(42.dp)
-                        .padding(horizontal = if (isFocused) 6.dp else 2.dp)
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragAccum = 0f },
-                                onDragEnd = {
-                                    if (dragAccum > 120f) onSwipeTab(-1)
-                                    else if (dragAccum < -120f) onSwipeTab(1)
-                                    dragAccum = 0f
-                                },
-                                onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
-                            )
+                        .padding(horizontal = if (isFocused) 4.dp else 2.dp)
+                        .let { base ->
+                            if (!isFocused) {
+                                base.pointerInput(Unit) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragAccum = 0f },
+                                        onDragEnd = {
+                                            if (dragAccum > 120f) onSwipeTab(-1)
+                                            else if (dragAccum < -120f) onSwipeTab(1)
+                                            dragAccum = 0f
+                                        },
+                                        onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                                    )
+                                }
+                            } else {
+                                base
+                            }
                         }
                         .testTag("onehand_address_bar"),
                     shape = RoundedCornerShape(21.dp),
@@ -740,7 +866,10 @@ fun NovaOneHandedBottomBar(
                                     color = MaterialTheme.colorScheme.onSurface
                                 ),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Text,
+                                    imeAction = ImeAction.Go
+                                ),
                                 keyboardActions = KeyboardActions(
                                     onGo = {
                                         if (textValue.isNotBlank()) {
@@ -801,92 +930,45 @@ fun NovaOneHandedBottomBar(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        } else if (!isHome && activeTab.blockedCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "${activeTab.blockedCount}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.Bold
+                        } else {
+                            IconButton(onClick = onVoiceSearchClick) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "Voice search",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = onQrScanClick) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = "Scan QR code",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
                 }
-
-                if (!isFocused) {
-                    IconButton(
-                        onClick = onReloadOrStopClick,
-                        modifier = Modifier.testTag("onehand_reload")
-                    ) {
-                        Icon(
-                            imageVector = if (activeTab.isLoading && !isHome) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                            contentDescription = if (activeTab.isLoading && !isHome) strings.stop else strings.reload,
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
             }
 
-            // Secondary bottom thumb row (hidden while keyboard/focus is active for extra room above keyboard)
+            // Full navigation row at bottom: Menu, Back, Forward, Home, Refresh/Stop, Exit, Tab count
             if (!isFocused) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onMenuClick,
-                        modifier = Modifier.testTag("onehand_menu_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Open menu drawer",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    Text(
-                        text = if (isHome) strings.appName else UrlUtils.displayHost(activeTab.url),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    IconButton(
-                        onClick = onTabSwitcherClick,
-                        modifier = Modifier.testTag("onehand_tab_switcher_button")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .border(
-                                    width = 1.6.dp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    shape = RoundedCornerShape(6.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (tabCount > 99) "∞" else "$tabCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
+                NovaNavButtonsRow(
+                    tabCount = tabCount,
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    isLoading = activeTab.isLoading,
+                    isHome = isHome,
+                    onBackClick = onBackClick,
+                    onForwardClick = onForwardClick,
+                    onHomeClick = onHomeClick,
+                    onReloadOrStopClick = onReloadOrStopClick,
+                    onExitClick = onExitClick,
+                    onTabSwitcherClick = onTabSwitcherClick,
+                    showMenuButton = true,
+                    onMenuClick = onMenuClick
+                )
             }
         }
     }
@@ -904,6 +986,7 @@ fun NovaDrawerContent(
     onDownloadWebpage: () -> Unit = {},
     onOpenPageTools: () -> Unit,
     onTranslatePage: () -> Unit,
+    onOpenFloatingWindow: () -> Unit = {},
     onPanicClick: () -> Unit,
     onCloseDrawer: () -> Unit
 ) {
@@ -941,11 +1024,6 @@ fun NovaDrawerContent(
                         text = strings.appName,
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "$adBlockedTotal ${strings.trackersBlockedSuffix}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -996,6 +1074,9 @@ fun NovaDrawerContent(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
+            DrawerEntry(strings.openInFloatingWindow, Icons.Outlined.PictureInPictureAlt, false) {
+                onCloseDrawer(); onOpenFloatingWindow()
+            }
             DrawerEntry(strings.splitScreen, Icons.Outlined.Splitscreen, currentScreen == BrowserScreen.SPLIT_SCREEN) {
                 onCloseDrawer(); onNavigate(BrowserScreen.SPLIT_SCREEN)
             }
@@ -1100,6 +1181,10 @@ fun FindInPageBar(
                     singleLine = true,
                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Search
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1156,31 +1241,45 @@ fun SitePermissionDialog(
     prompt: SitePermissionPrompt,
     onResolve: (allow: Boolean, remember: Boolean) -> Unit
 ) {
-    var rememberChoice by remember { mutableStateOf(true) }
+    var rememberChoice by remember(prompt) { mutableStateOf(prompt.allowRemember && !prompt.isIncognito) }
     AlertDialog(
         onDismissRequest = { onResolve(false, false) },
         icon = { Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Site permission request") },
+        title = { Text(prompt.titleOverride ?: "Site permission request") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "${prompt.origin} wants to access: ${prompt.resources.joinToString(", ")}",
+                    text = prompt.messageOverride ?: "${prompt.origin} wants to access: ${prompt.resources.joinToString(", ")}",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { rememberChoice = !rememberChoice }
-                ) {
-                    Checkbox(checked = rememberChoice, onCheckedChange = { rememberChoice = it })
-                    Text("Remember decision for this site", style = MaterialTheme.typography.bodySmall)
+                if (prompt.isIncognito || !prompt.allowRemember) {
+                    Text(
+                        text = "Incognito choices are not saved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { rememberChoice = !rememberChoice }
+                    ) {
+                        Checkbox(checked = rememberChoice, onCheckedChange = { rememberChoice = it })
+                        Text("Remember decision for this site", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { onResolve(true, rememberChoice) }) { Text("Allow") }
+            Button(
+                onClick = { onResolve(true, rememberChoice && !prompt.isIncognito) },
+                modifier = Modifier.testTag("permission_allow_button")
+            ) { Text("Allow") }
         },
         dismissButton = {
-            OutlinedButton(onClick = { onResolve(false, rememberChoice) }) { Text("Block") }
+            OutlinedButton(
+                onClick = { onResolve(false, rememberChoice && !prompt.isIncognito) },
+                modifier = Modifier.testTag("permission_block_button")
+            ) { Text("Block") }
         }
     )
 }
@@ -1532,6 +1631,37 @@ fun PanicConfirmDialog(
             ) { Text(strings.panicConfirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } }
+    )
+}
+
+@Composable
+fun ExitConfirmDialog(
+    onClearAllDataAndExit: () -> Unit,
+    onCloseOnly: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalNovaStrings.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = NovaDanger) },
+        title = { Text(strings.exitTitle) },
+        text = { Text(strings.exitBody) },
+        confirmButton = {
+            Button(
+                onClick = onCloseOnly,
+                modifier = Modifier.testTag("exit_close_only_button")
+            ) {
+                Text(strings.exitCloseOnly)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onClearAllDataAndExit,
+                modifier = Modifier.testTag("exit_clear_all_button")
+            ) {
+                Text(strings.exitClearAllData, color = NovaDanger)
+            }
+        }
     )
 }
 

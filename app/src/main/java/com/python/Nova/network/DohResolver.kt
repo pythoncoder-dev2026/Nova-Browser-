@@ -7,6 +7,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
@@ -44,7 +46,7 @@ class DohResolver {
      * Uses TTL-aware caching and per-host single-flight deduplication.
      * Throws on any failure so callers never silently fall back to plaintext system DNS.
      */
-    fun resolve(host: String, dohUrl: String): InetAddress {
+    fun resolve(host: String, dohUrl: String, bypassCache: Boolean = false): InetAddress {
         val cleanHost = host.trim().lowercase()
         if (isIpLiteral(cleanHost)) {
             return InetAddress.getByName(cleanHost)
@@ -53,16 +55,20 @@ class DohResolver {
 
         val cacheKey = "$dohUrl|$cleanHost"
         val now = System.currentTimeMillis()
-        cache[cacheKey]?.let { entry ->
-            if (entry.expiresAtMs > now) return entry.address
+        if (!bypassCache) {
+            cache[cacheKey]?.let { entry ->
+                if (entry.expiresAtMs > now) return entry.address
+            }
         }
 
         val lock = inFlightLocks.computeIfAbsent(cacheKey) { Any() }
         synchronized(lock) {
             // Re-check cache after acquiring single-flight lock
             val checkNow = System.currentTimeMillis()
-            cache[cacheKey]?.let { entry ->
-                if (entry.expiresAtMs > checkNow) return entry.address
+            if (!bypassCache) {
+                cache[cacheKey]?.let { entry ->
+                    if (entry.expiresAtMs > checkNow) return entry.address
+                }
             }
 
             // First attempt RFC 8484 wireformat (Cloudflare, Quad9, Google, AdGuard, NextDNS)
@@ -80,6 +86,19 @@ class DohResolver {
             }
             cache[cacheKey] = CacheEntry(resolved, checkNow + clampedTtlMs)
             return resolved
+        }
+    }
+
+    suspend fun testDohConnection(dohUrl: String): Result<String> = withContext(Dispatchers.IO) {
+        val trimmed = dohUrl.trim()
+        if (!trimmed.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("DoH URL must start with https://"))
+        }
+        runCatching {
+            val start = System.currentTimeMillis()
+            val addr = resolve("example.com", trimmed, bypassCache = true)
+            val elapsed = System.currentTimeMillis() - start
+            "Connected (${addr.hostAddress}, ${elapsed}ms)"
         }
     }
 

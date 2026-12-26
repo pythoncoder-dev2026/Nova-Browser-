@@ -21,6 +21,7 @@ import com.python.Nova.data.db.UserScriptEntity
 import com.python.Nova.data.db.VaultItemEntity
 import com.python.Nova.data.prefs.NovaPreferences
 import com.python.Nova.model.AppLanguage
+import com.python.Nova.model.BlockerLevel
 import com.python.Nova.model.DnsMode
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.SearchEngine
@@ -83,6 +84,7 @@ class NovaRepository(
 
     suspend fun updateSettings(transform: (NovaSettings) -> NovaSettings) = prefs.update(transform)
     suspend fun incrementBlockedAds(delta: Long = 1L) = prefs.incrementBlockedAds(delta)
+    suspend fun incrementBlockedTrackers(delta: Long = 1L) = prefs.incrementBlockedTrackers(delta)
 
     // Bookmarks
     fun observeIsBookmarked(url: String, isPrivate: Boolean = false): Flow<Boolean> =
@@ -209,6 +211,8 @@ class NovaRepository(
         }
         db.dataUsageDao().upsert(updated)
     }
+
+    suspend fun deleteSiteDataUsage(host: String) = db.dataUsageDao().deleteForHost(host.lowercase().trim())
     suspend fun clearDataUsage() = db.dataUsageDao().clearAll()
 
     // Home
@@ -216,7 +220,7 @@ class NovaRepository(
         db.homeDao().insertSpeedDial(SpeedDialEntity(title = title, url = url))
     suspend fun updateSpeedDial(dial: SpeedDialEntity) = db.homeDao().updateSpeedDial(dial)
     suspend fun deleteSpeedDial(dial: SpeedDialEntity) = db.homeDao().deleteSpeedDial(dial)
-    suspend fun addRssFeed(name: String, url: String) = db.homeDao().insertRssFeed(RssFeedEntity(name = name, url = url, enabled = true))
+    suspend fun addRssFeed(name: String, url: String): Long = db.homeDao().insertRssFeed(RssFeedEntity(name = name, url = url, enabled = true))
     suspend fun updateRssFeed(feed: RssFeedEntity) = db.homeDao().updateRssFeed(feed)
     suspend fun deleteRssFeed(feed: RssFeedEntity) = db.homeDao().deleteRssFeed(feed)
 
@@ -266,6 +270,11 @@ class NovaRepository(
             put("searchEngine", currentSettings.searchEngine.name)
             put("globalUserAgentId", currentSettings.globalUserAgentId)
             put("adBlockEnabled", currentSettings.adBlockEnabled)
+            put("blockAdsEnabled", currentSettings.blockAdsEnabled)
+            put("blockTrackersEnabled", currentSettings.blockTrackersEnabled)
+            put("blockerLevel", currentSettings.blockerLevel.name)
+            put("customBlockHosts", currentSettings.customBlockHosts)
+            put("customAllowHosts", currentSettings.customAllowHosts)
             put("dataSaverBlockImages", currentSettings.dataSaverBlockImages)
             put("dataSaverStopAutoplay", currentSettings.dataSaverStopAutoplay)
             put("blockPopups", currentSettings.blockPopups)
@@ -285,6 +294,18 @@ class NovaRepository(
             put("ramSaverEnabled", currentSettings.ramSaverEnabled)
             put("ramSaverTimeoutMinutes", currentSettings.ramSaverTimeoutMinutes)
             put("customToolbarButtons", currentSettings.customToolbarButtons)
+            put("homeWidgetsOrder", currentSettings.homeWidgetsOrder)
+            put("homeNotesText", currentSettings.homeNotesText)
+            put("indianStockSymbols", currentSettings.indianStockSymbols)
+            put("usStockSymbols", currentSettings.usStockSymbols)
+            put("trainNumberInput", currentSettings.trainNumberInput)
+            put("worldClockZones", currentSettings.worldClockZones)
+            put("maxParallelDownloads", currentSettings.maxParallelDownloads)
+            put("notificationsEnabled", currentSettings.notificationsEnabled)
+            put("notifyDownloadProgress", currentSettings.notifyDownloadProgress)
+            put("notifyDownloadComplete", currentSettings.notifyDownloadComplete)
+            put("notifyOtherAlerts", currentSettings.notifyOtherAlerts)
+            put("addressBarPosition", currentSettings.addressBarPosition.name)
         }
         root.put("settings", settingsObj)
 
@@ -351,6 +372,11 @@ class NovaRepository(
                     searchEngine = runCatching { SearchEngine.valueOf(sObj.optString("searchEngine", cur.searchEngine.name)) }.getOrDefault(cur.searchEngine),
                     globalUserAgentId = sObj.optString("globalUserAgentId", cur.globalUserAgentId),
                     adBlockEnabled = sObj.optBoolean("adBlockEnabled", cur.adBlockEnabled),
+                    blockAdsEnabled = sObj.optBoolean("blockAdsEnabled", cur.blockAdsEnabled),
+                    blockTrackersEnabled = sObj.optBoolean("blockTrackersEnabled", cur.blockTrackersEnabled),
+                    blockerLevel = runCatching { BlockerLevel.valueOf(sObj.optString("blockerLevel", cur.blockerLevel.name)) }.getOrDefault(cur.blockerLevel),
+                    customBlockHosts = sObj.optString("customBlockHosts", cur.customBlockHosts),
+                    customAllowHosts = sObj.optString("customAllowHosts", cur.customAllowHosts),
                     dataSaverBlockImages = sObj.optBoolean("dataSaverBlockImages", cur.dataSaverBlockImages),
                     dataSaverStopAutoplay = sObj.optBoolean("dataSaverStopAutoplay", cur.dataSaverStopAutoplay),
                     blockPopups = sObj.optBoolean("blockPopups", cur.blockPopups),
@@ -369,7 +395,23 @@ class NovaRepository(
                     httpsOnlyMode = sObj.optBoolean("httpsOnlyMode", cur.httpsOnlyMode),
                     ramSaverEnabled = sObj.optBoolean("ramSaverEnabled", cur.ramSaverEnabled),
                     ramSaverTimeoutMinutes = sObj.optInt("ramSaverTimeoutMinutes", cur.ramSaverTimeoutMinutes).coerceIn(1, 120),
-                    customToolbarButtons = sObj.optString("customToolbarButtons", cur.customToolbarButtons)
+                    customToolbarButtons = sObj.optString("customToolbarButtons", cur.customToolbarButtons),
+                    homeWidgetsOrder = sObj.optString("homeWidgetsOrder", cur.homeWidgetsOrder),
+                    homeNotesText = sObj.optString("homeNotesText", cur.homeNotesText),
+                    indianStockSymbols = sObj.optString("indianStockSymbols", cur.indianStockSymbols),
+                    usStockSymbols = sObj.optString("usStockSymbols", cur.usStockSymbols),
+                    trainNumberInput = sObj.optString("trainNumberInput", cur.trainNumberInput),
+                    worldClockZones = sObj.optString("worldClockZones", cur.worldClockZones),
+                    maxParallelDownloads = sObj.optInt("maxParallelDownloads", cur.maxParallelDownloads).coerceIn(1, 6),
+                    notificationsEnabled = sObj.optBoolean("notificationsEnabled", cur.notificationsEnabled),
+                    notifyDownloadProgress = sObj.optBoolean("notifyDownloadProgress", cur.notifyDownloadProgress),
+                    notifyDownloadComplete = sObj.optBoolean("notifyDownloadComplete", cur.notifyDownloadComplete),
+                    notifyOtherAlerts = sObj.optBoolean("notifyOtherAlerts", cur.notifyOtherAlerts),
+                    addressBarPosition = runCatching {
+                        com.python.Nova.model.AddressBarPosition.valueOf(
+                            sObj.optString("addressBarPosition", cur.addressBarPosition.name)
+                        )
+                    }.getOrDefault(cur.addressBarPosition)
                 )
             }
         }

@@ -82,12 +82,30 @@ import kotlinx.coroutines.withContext
 import com.python.Nova.R
 import com.python.Nova.browser.UrlUtils
 import com.python.Nova.data.db.SpeedDialEntity
+import com.python.Nova.model.FlightRadarState
+import com.python.Nova.model.HomeWidgetType
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.RssArticle
+import com.python.Nova.model.StocksState
+import com.python.Nova.model.TrainStatusState
 import com.python.Nova.model.WeatherState
+import com.python.Nova.network.FaviconCache
+import com.python.Nova.ui.components.FlightRadarWidgetCard
+import com.python.Nova.ui.components.StocksWidgetCard
+import com.python.Nova.ui.components.TrainStatusWidgetCard
+import com.python.Nova.ui.components.WorldClockWidgetCard
+import com.python.Nova.ui.theme.LocalNovaStrings
 import com.python.Nova.ui.theme.NovaAmber
 import com.python.Nova.ui.theme.NovaCyan
+import com.python.Nova.ui.theme.NovaDanger
+import com.python.Nova.ui.theme.NovaEmerald
 import com.python.Nova.ui.theme.NovaIndigoDeep
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -107,7 +125,14 @@ fun HomeScreen(
     onRefreshHome: () -> Unit,
     onChangeCity: (String) -> Unit,
     onOpenRssSettings: () -> Unit,
-    onOpenNetwork: () -> Unit
+    onOpenNetwork: () -> Unit,
+    onUpdateNotes: (String) -> Unit = {},
+    isOnline: Boolean = true,
+    flightRadarState: FlightRadarState = FlightRadarState(),
+    indiaStocksState: StocksState = StocksState(),
+    usStocksState: StocksState = StocksState(),
+    trainStatusState: TrainStatusState = TrainStatusState(),
+    onRefreshWidgets: () -> Unit = {}
 ) {
     var showAddDial by remember { mutableStateOf(false) }
     var dialToRemove by remember { mutableStateOf<SpeedDialEntity?>(null) }
@@ -205,30 +230,25 @@ fun HomeScreen(
                             textAlign = TextAlign.Center
                         )
                     } else {
-                        // Subtle status pill
-                        Surface(
-                            onClick = onOpenNetwork,
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                        val strings = LocalNovaStrings.current
+                        // Live internet status dot directly below "Nova Browser"
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.testTag("home_internet_status")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "${settings.totalBlockedAds} trackers blocked • ${settings.searchEngine.displayName}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) NovaEmerald else NovaDanger)
+                            )
+                            Text(
+                                text = if (isOnline) strings.onlineLabel else strings.offlineLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isOnline) NovaEmerald else NovaDanger
+                            )
                         }
                     }
                 }
@@ -280,162 +300,222 @@ fun HomeScreen(
             }
             }
 
-            // Speed Dial grid (4 columns)
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Speed Dial",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        TextButton(onClick = { showAddDial = true }) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add")
-                        }
+            // Ordered widgets configured in Settings -> Home Page & RSS Feeds
+            val orderedWidgets = if (isIncognito) {
+                listOf(HomeWidgetType.SPEED_DIAL)
+            } else {
+                settings.homeWidgets()
+            }
+            orderedWidgets.forEach { widgetType ->
+                when (widgetType) {
+                    HomeWidgetType.CLOCK_DATE -> item(key = "widget_clock_date") {
+                        ClockDateWidgetCard()
                     }
-
-                    val rows = (speedDials + SpeedDialEntity(id = -1L, title = "Add", url = "")).chunked(4)
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEach { dial ->
-                                if (dial.id == -1L) {
-                                    SpeedDialTile(
-                                        title = "Add site",
-                                        initial = "+",
-                                        isAddButton = true,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { showAddDial = true },
-                                        onLongClick = {}
-                                    )
-                                } else {
-                                    SpeedDialTile(
-                                        title = dial.title,
-                                        initial = dial.title.firstOrNull()?.uppercase() ?: "W",
-                                        isAddButton = false,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { onOpenUrl(dial.url) },
-                                        onLongClick = { dialToRemove = dial }
-                                    )
+                    HomeWidgetType.WORLD_CLOCK -> item(key = "widget_world_clock") {
+                        WorldClockWidgetCard(zonesRaw = settings.worldClockZones)
+                    }
+                    HomeWidgetType.FLIGHT_RADAR_INDIA -> item(key = "widget_flight_radar_india") {
+                        FlightRadarWidgetCard(
+                            state = flightRadarState,
+                            onRefresh = onRefreshWidgets,
+                            onOpenUrl = onOpenUrl
+                        )
+                    }
+                    HomeWidgetType.STOCKS_INDIA -> item(key = "widget_stocks_india") {
+                        StocksWidgetCard(
+                            title = "India Stocks",
+                            state = indiaStocksState,
+                            officialLinks = listOf(
+                                "NSE India" to "https://www.nseindia.com",
+                                "BSE India" to "https://www.bseindia.com"
+                            ),
+                            onRefresh = onRefreshWidgets,
+                            onOpenUrl = onOpenUrl,
+                            onOpenSettings = onOpenRssSettings
+                        )
+                    }
+                    HomeWidgetType.STOCKS_US -> item(key = "widget_stocks_us") {
+                        StocksWidgetCard(
+                            title = "US Stocks",
+                            state = usStocksState,
+                            officialLinks = listOf(
+                                "Yahoo Finance" to "https://finance.yahoo.com",
+                                "NASDAQ" to "https://www.nasdaq.com"
+                            ),
+                            onRefresh = onRefreshWidgets,
+                            onOpenUrl = onOpenUrl,
+                            onOpenSettings = onOpenRssSettings
+                        )
+                    }
+                    HomeWidgetType.TRAIN_STATUS_INDIA -> item(key = "widget_train_status_india") {
+                        TrainStatusWidgetCard(
+                            state = trainStatusState,
+                            onRefresh = onRefreshWidgets,
+                            onOpenUrl = onOpenUrl,
+                            onOpenSettings = onOpenRssSettings
+                        )
+                    }
+                    HomeWidgetType.NOTES -> item(key = "widget_notes") {
+                        NotesWidgetCard(
+                            savedText = settings.homeNotesText,
+                            onSaveText = onUpdateNotes
+                        )
+                    }
+                    HomeWidgetType.SPEED_DIAL -> item(key = "widget_speed_dial") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Speed Dial",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                TextButton(onClick = { showAddDial = true }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add")
                                 }
                             }
-                            repeat(4 - rowItems.size) {
-                                Spacer(Modifier.weight(1f))
+
+                            val rows = (speedDials + SpeedDialEntity(id = -1L, title = "Add", url = "")).chunked(4)
+                            rows.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowItems.forEach { dial ->
+                                        if (dial.id == -1L) {
+                                            SpeedDialTile(
+                                                title = "Add site",
+                                                url = "",
+                                                initial = "+",
+                                                isAddButton = true,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { showAddDial = true },
+                                                onLongClick = {}
+                                            )
+                                        } else {
+                                            SpeedDialTile(
+                                                title = dial.title,
+                                                url = dial.url,
+                                                initial = dial.title.firstOrNull()?.uppercase() ?: "W",
+                                                isAddButton = false,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { onOpenUrl(dial.url) },
+                                                onLongClick = { dialToRemove = dial }
+                                            )
+                                        }
+                                    }
+                                    repeat(4 - rowItems.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-
-            // Weather Card (Open-Meteo live)
-            if (settings.weatherEnabled && !isIncognito) {
-                item {
-                    WeatherCard(
-                        weather = weather,
-                        onEditCity = { showCityDialog = true },
-                        onRefresh = onRefreshHome
-                    )
-                }
-            }
-
-            // Editable RSS Feed Cards
-            if (settings.rssEnabled && !isIncognito) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.Newspaper, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            Text("Top Feeds", style = MaterialTheme.typography.titleMedium)
-                        }
-                        Row {
-                            IconButton(onClick = onOpenRssSettings) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Manage RSS feeds", modifier = Modifier.size(19.dp))
-                            }
-                            IconButton(onClick = onRefreshHome) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh feeds", modifier = Modifier.size(19.dp))
-                            }
-                        }
-                    }
-                }
-
-                if (rssLoading && articles.isEmpty()) {
-                    item {
-                        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                        }
-                    }
-                } else if (articles.isEmpty()) {
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "No articles loaded yet. Connect to the internet or edit your RSS feeds in Settings.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(18.dp)
+                    HomeWidgetType.WEATHER -> if (settings.weatherEnabled && !isIncognito) {
+                        item(key = "widget_weather") {
+                            WeatherCard(
+                                weather = weather,
+                                onEditCity = { showCityDialog = true },
+                                onRefresh = onRefreshHome
                             )
                         }
                     }
-                } else {
-                    items(articles.take(12), key = { "${it.source}-${it.link}" }) { article ->
-                        Card(
-                            onClick = { onOpenUrl(article.link) },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    HomeWidgetType.RSS -> if (settings.rssEnabled && !isIncognito) {
+                        item(key = "widget_rss_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = article.source.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (article.published.isNotBlank()) {
-                                        Text(
-                                            text = article.published,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Outlined.Newspaper, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    Text("Top Feeds", style = MaterialTheme.typography.titleMedium)
+                                }
+                                Row {
+                                    IconButton(onClick = onOpenRssSettings) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Manage RSS feeds", modifier = Modifier.size(19.dp))
+                                    }
+                                    IconButton(onClick = onRefreshHome) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh feeds", modifier = Modifier.size(19.dp))
                                     }
                                 }
-                                Text(
-                                    text = article.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (article.summary.isNotBlank()) {
+                            }
+                        }
+
+                        if (rssLoading && articles.isEmpty()) {
+                            item(key = "widget_rss_loading") {
+                                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                                }
+                            }
+                        } else if (articles.isEmpty()) {
+                            item(key = "widget_rss_empty") {
+                                Card(
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
-                                        text = article.summary,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "No articles loaded yet. Connect to the internet or edit your RSS feeds in Settings.",
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        modifier = Modifier.padding(18.dp)
                                     )
+                                }
+                            }
+                        } else {
+                            items(articles.take(12), key = { "rss-${it.source}-${it.link}" }) { article ->
+                                Card(
+                                    onClick = { onOpenUrl(article.link) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = article.source.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (article.published.isNotBlank()) {
+                                                Text(
+                                                    text = article.published,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = article.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (article.summary.isNotBlank()) {
+                                            Text(
+                                                text = article.summary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -453,8 +533,22 @@ fun HomeScreen(
             title = { Text("Add Speed Dial") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Name") }, singleLine = true)
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true)
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Name") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("URL") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -514,12 +608,23 @@ fun HomeScreen(
 @Composable
 private fun SpeedDialTile(
     title: String,
+    url: String,
     initial: String,
     isAddButton: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    var favicon by remember(url) {
+        mutableStateOf(if (!isAddButton && url.isNotBlank()) FaviconCache.getMemoryCached(url) else null)
+    }
+    LaunchedEffect(url, isAddButton) {
+        if (!isAddButton && url.isNotBlank() && favicon == null) {
+            favicon = FaviconCache.load(context, url)
+        }
+    }
+
     val palette = listOf(
         Color(0xFF0E7490), Color(0xFF6D28D9), Color(0xFFBE185D),
         Color(0xFF0F766E), Color(0xFF1D4ED8), Color(0xFFB45309)
@@ -538,15 +643,26 @@ private fun SpeedDialTile(
                 .size(50.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(
-                    if (isAddButton) MaterialTheme.colorScheme.surfaceContainerHigh
-                    else tileColor.copy(alpha = 0.16f)
+                    when {
+                        isAddButton -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        favicon != null -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        else -> tileColor.copy(alpha = 0.16f)
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (isAddButton) {
-                Icon(Icons.Outlined.Add, contentDescription = "Add speed dial", tint = MaterialTheme.colorScheme.primary)
-            } else {
-                Text(
+            val loadedIcon = favicon
+            when {
+                isAddButton -> Icon(Icons.Outlined.Add, contentDescription = "Add speed dial", tint = MaterialTheme.colorScheme.primary)
+                loadedIcon != null -> Image(
+                    bitmap = loadedIcon.asImageBitmap(),
+                    contentDescription = "$title icon",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                else -> Text(
                     text = initial,
                     style = MaterialTheme.typography.titleLarge,
                     color = tileColor,
@@ -636,6 +752,88 @@ private fun WeatherCard(
                 if (weather.isLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Icon(Icons.Outlined.Refresh, contentDescription = "Refresh weather", modifier = Modifier.size(18.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun ClockDateWidgetCard() {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val msToNextMinute = (60_000L - (System.currentTimeMillis() % 60_000L)).coerceAtLeast(1_000L)
+            delay(msToNextMinute)
+            now = System.currentTimeMillis()
+        }
+    }
+    val locale = remember { Locale.getDefault() }
+    val timeText = remember(now, locale) {
+        SimpleDateFormat("hh:mm a", locale).format(Date(now))
+    }
+    val dateText = remember(now, locale) {
+        SimpleDateFormat("EEEE, d MMMM yyyy", locale).format(Date(now))
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().testTag("home_clock_widget")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = timeText,
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = dateText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotesWidgetCard(
+    savedText: String,
+    onSaveText: (String) -> Unit
+) {
+    var noteDraft by remember(savedText) { mutableStateOf(savedText) }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().testTag("home_notes_widget")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Notes",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+            OutlinedTextField(
+                value = noteDraft,
+                onValueChange = {
+                    noteDraft = it
+                    onSaveText(it)
+                },
+                placeholder = { Text("Write a quick note…") },
+                minLines = 2,
+                maxLines = 6,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                modifier = Modifier.fillMaxWidth().testTag("home_notes_input")
+            )
         }
     }
 }

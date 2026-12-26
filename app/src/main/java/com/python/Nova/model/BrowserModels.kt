@@ -66,6 +66,17 @@ enum class ProxyProtocol(val label: String) {
     SOCKS5("SOCKS5")
 }
 
+enum class BlockerLevel(val label: String) {
+    BASIC("Basic"),
+    STRICT("Strict")
+}
+
+enum class BlockKind {
+    AD,
+    TRACKER
+}
+
+
 enum class UserAgentPreset(val id: String, val displayName: String, val userAgent: String) {
     ANDROID_DEFAULT(
         "preset_android",
@@ -273,7 +284,14 @@ data class SitePermissionPrompt(
     val resources: List<String>,
     val webPermissionRequest: PermissionRequest? = null,
     val isGeolocation: Boolean = false,
-    val geoCallback: ((String, Boolean, Boolean) -> Unit)? = null
+    val geoCallback: ((String, Boolean, Boolean) -> Unit)? = null,
+    val isIncognito: Boolean = false,
+    val permType: SitePermType? = null,
+    val pendingExternalUrl: String? = null,
+    val titleOverride: String? = null,
+    val messageOverride: String? = null,
+    val allowRemember: Boolean = true,
+    val reloadOnAllow: Boolean = false
 )
 
 data class ProxyStatus(
@@ -301,6 +319,106 @@ data class ReaderContent(
     val paragraphs: List<String>
 )
 
+enum class HomeWidgetType(val displayName: String) {
+    CLOCK_DATE("Local Clock"),
+    WORLD_CLOCK("World Clock"),
+    WEATHER("Weather"),
+    STOCKS_INDIA("India Stocks"),
+    STOCKS_US("US Stocks"),
+    FLIGHT_RADAR_INDIA("India Flight Radar"),
+    TRAIN_STATUS_INDIA("India Train Status"),
+    NOTES("Notes"),
+    SPEED_DIAL("Speed Dial"),
+    RSS("RSS Feed")
+}
+
+val DEFAULT_HOME_WIDGETS: List<HomeWidgetType> = listOf(
+    HomeWidgetType.SPEED_DIAL,
+    HomeWidgetType.WEATHER,
+    HomeWidgetType.RSS
+)
+
+data class WorldClockEntry(
+    val zoneId: String,
+    val cityLabel: String,
+    val timeText: String,
+    val dateText: String,
+    val offsetLabel: String
+)
+
+data class FlightInfo(
+    val callsign: String,
+    val originCountry: String,
+    val altitudeMeters: Int?,
+    val speedKmh: Int?,
+    val onGround: Boolean
+)
+
+data class FlightRadarState(
+    val isLoading: Boolean = false,
+    val activeCount: Int = 0,
+    val flights: List<FlightInfo> = emptyList(),
+    val error: String? = null,
+    val updatedAt: Long = 0L
+)
+
+data class StockQuote(
+    val symbol: String,
+    val priceText: String,
+    val changeText: String,
+    val changePercent: String,
+    val isPositive: Boolean,
+    val currency: String
+)
+
+data class StocksState(
+    val isLoading: Boolean = false,
+    val quotes: List<StockQuote> = emptyList(),
+    val error: String? = null,
+    val needsApiKey: Boolean = false,
+    val updatedAt: Long = 0L
+)
+
+data class TrainStatusState(
+    val isLoading: Boolean = false,
+    val trainNo: String = "",
+    val trainName: String = "",
+    val statusSummary: String = "",
+    val currentStation: String = "",
+    val delayText: String = "",
+    val error: String? = null,
+    val needsApiKey: Boolean = false
+)
+
+sealed class RssConnectionState {
+    data object Connecting : RssConnectionState()
+    data object Connected : RssConnectionState()
+    data class Failed(val reason: String) : RssConnectionState()
+}
+
+data class FeedDiscoveryResult(
+    val name: String,
+    val url: String,
+    val articles: List<RssArticle>
+)
+
+enum class HealthStatus {
+    OFF,
+    TESTING,
+    CONNECTED,
+    FAILED
+}
+
+data class ConnectionHealth(
+    val status: HealthStatus = HealthStatus.OFF,
+    val detail: String = ""
+)
+
+enum class AddressBarPosition(val label: String) {
+    TOP("Top"),
+    BOTTOM("Bottom")
+}
+
 data class NovaSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val scheduledDarkEnabled: Boolean = false,
@@ -314,7 +432,13 @@ data class NovaSettings(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val globalUserAgentId: String = UserAgentPreset.ANDROID_DEFAULT.id,
     val adBlockEnabled: Boolean = true,
+    val blockAdsEnabled: Boolean = true,
+    val blockTrackersEnabled: Boolean = true,
+    val blockerLevel: BlockerLevel = BlockerLevel.BASIC,
+    val customBlockHosts: String = "",
+    val customAllowHosts: String = "",
     val totalBlockedAds: Long = 0L,
+    val totalBlockedTrackers: Long = 0L,
     val dataSaverBlockImages: Boolean = false,
     val dataSaverStopAutoplay: Boolean = false,
     val blockPopups: Boolean = true,
@@ -350,7 +474,7 @@ data class NovaSettings(
     val gestureLongPressAction: GestureShortcutAction = GestureShortcutAction.OPEN_TABS,
     val autoScrollSpeed: Float = 1.5f,
     val downloadsWifiOnly: Boolean = false,
-    val maxParallelDownloads: Int = 4,
+    val maxParallelDownloads: Int = 1,
     val backgroundAudioEnabled: Boolean = true,
     val defaultVideoSpeed: Float = 1.0f,
     val customToolbarButtons: String = DEFAULT_TOOLBAR_BUTTONS.joinToString(",") { it.name },
@@ -360,14 +484,40 @@ data class NovaSettings(
     val passwordManagerBiometric: Boolean = true,
     val preferredTranslateTarget: String = "hi",
     val devLogsEnabled: Boolean = false,
-    val oneHandedMode: Boolean = false
+    val oneHandedMode: Boolean = false,
+    val homeWidgetsOrder: String = DEFAULT_HOME_WIDGETS.joinToString(",") { it.name },
+    val homeNotesText: String = "",
+    val stocksApiKey: String = "",
+    val indianStockSymbols: String = "RELIANCE.BSE,TCS.BSE,INFY.BSE",
+    val usStockSymbols: String = "AAPL,GOOGL,MSFT",
+    val trainApiKey: String = "",
+    val trainNumberInput: String = "",
+    val worldClockZones: String = "Asia/Kolkata,America/New_York,Europe/London,Asia/Tokyo",
+    val downloadFolderUri: String = "",
+    val downloadFolderLabel: String = "",
+    val notificationsEnabled: Boolean = true,
+    val notifyDownloadProgress: Boolean = true,
+    val notifyDownloadComplete: Boolean = true,
+    val notifyOtherAlerts: Boolean = true,
+    val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP
 ) {
+    val effectiveBarAtBottom: Boolean
+        get() = oneHandedMode || addressBarPosition == AddressBarPosition.BOTTOM
+
     fun toolbarActions(): List<ToolbarAction> {
         val parsed = customToolbarButtons.split(",")
             .mapNotNull { name -> runCatching { ToolbarAction.valueOf(name.trim()) }.getOrNull() }
         return if (parsed.isEmpty()) DEFAULT_TOOLBAR_BUTTONS else parsed
     }
 
+    fun homeWidgets(): List<HomeWidgetType> {
+        if (homeWidgetsOrder.isBlank()) return emptyList()
+        if (homeWidgetsOrder == "NONE") return emptyList()
+        return homeWidgetsOrder.split(",")
+            .mapNotNull { name -> runCatching { HomeWidgetType.valueOf(name.trim()) }.getOrNull() }
+            .distinct()
+    }
+
     fun webSettingsKey(): String =
-        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled"
+        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled|$blockAdsEnabled|$blockTrackersEnabled|$blockerLevel"
 }

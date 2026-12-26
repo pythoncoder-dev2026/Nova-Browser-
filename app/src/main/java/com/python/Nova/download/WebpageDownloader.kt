@@ -71,7 +71,9 @@ data class WebpageSaveResult(
     val sizeBytes: Long,
     val savedAssets: Int = 0,
     val skippedAssets: Int = 0,
-    val mediaStoreUri: String? = null
+    val mediaStoreUri: String? = null,
+    val usedFallback: Boolean = false,
+    val warningMessage: String? = null
 )
 
 object WebpageDownloader {
@@ -167,6 +169,7 @@ object WebpageDownloader {
         context: Context,
         webView: WebView,
         baseName: String,
+        customTreeUri: String = "",
         onStatus: (String, Float) -> Unit
     ): WebpageSaveResult {
         val safeBase = sanitizeBaseFileName(baseName)
@@ -192,18 +195,26 @@ object WebpageDownloader {
             throw IllegalStateException("WebView could not save MHT archive for this page.")
         }
 
-        onStatus("Saving to Downloads…", 0.88f)
+        onStatus("Saving to download folder…", 0.88f)
         val displayName = "$safeBase.mht"
-        val uri = withContext(Dispatchers.IO) {
-            exportToDownloads(context, actualFile, displayName, WebpageFormat.MHT.mimeType)
+        val saveRes = withContext(Dispatchers.IO) {
+            DownloadStorageHelper.saveFileToConfiguredFolder(
+                context = context,
+                source = actualFile,
+                displayName = displayName,
+                mimeType = WebpageFormat.MHT.mimeType,
+                customTreeUri = customTreeUri
+            )
         }
-        rememberMediaStoreUri(context, actualFile.absolutePath, uri)
+        rememberMediaStoreUri(context, actualFile.absolutePath, saveRes.uri?.let { Uri.parse(it) })
         return WebpageSaveResult(
             localFile = actualFile,
-            displayName = displayName,
+            displayName = saveRes.savedDisplayName,
             format = WebpageFormat.MHT,
             sizeBytes = actualFile.length(),
-            mediaStoreUri = uri?.toString()
+            mediaStoreUri = saveRes.uri,
+            usedFallback = saveRes.usedFallback,
+            warningMessage = saveRes.warningMessage
         )
     }
 
@@ -211,6 +222,7 @@ object WebpageDownloader {
         context: Context,
         webView: WebView,
         baseName: String,
+        customTreeUri: String = "",
         onStatus: (String, Float) -> Unit,
         isCancelled: () -> Boolean
     ): WebpageSaveResult {
@@ -265,18 +277,26 @@ object WebpageDownloader {
             throw IllegalStateException("Failed to create PDF file.")
         }
 
-        onStatus("Saving to Downloads…", 0.92f)
+        onStatus("Saving to download folder…", 0.92f)
         val displayName = "$safeBase.pdf"
-        val uri = withContext(Dispatchers.IO) {
-            exportToDownloads(context, outFile, displayName, WebpageFormat.PDF.mimeType)
+        val saveRes = withContext(Dispatchers.IO) {
+            DownloadStorageHelper.saveFileToConfiguredFolder(
+                context = context,
+                source = outFile,
+                displayName = displayName,
+                mimeType = WebpageFormat.PDF.mimeType,
+                customTreeUri = customTreeUri
+            )
         }
-        rememberMediaStoreUri(context, outFile.absolutePath, uri)
+        rememberMediaStoreUri(context, outFile.absolutePath, saveRes.uri?.let { Uri.parse(it) })
         return WebpageSaveResult(
             localFile = outFile,
-            displayName = displayName,
+            displayName = saveRes.savedDisplayName,
             format = WebpageFormat.PDF,
             sizeBytes = outFile.length(),
-            mediaStoreUri = uri?.toString()
+            mediaStoreUri = saveRes.uri,
+            usedFallback = saveRes.usedFallback,
+            warningMessage = saveRes.warningMessage
         )
     }
 
@@ -287,6 +307,7 @@ object WebpageDownloader {
         baseName: String,
         settings: NovaSettings,
         proxyManager: ProxyManager,
+        customTreeUri: String = "",
         onStatus: (String, Float) -> Unit,
         isCancelled: () -> Boolean
     ): WebpageSaveResult {
@@ -424,20 +445,28 @@ object WebpageDownloader {
             throw IllegalStateException("Failed to create ZIP archive.")
         }
 
-        onStatus("Saving to Downloads…", 0.94f)
+        onStatus("Saving to download folder…", 0.94f)
         val displayName = "$safeBase.zip"
-        val uri = withContext(Dispatchers.IO) {
-            exportToDownloads(context, outFile, displayName, WebpageFormat.ZIP.mimeType)
+        val saveRes = withContext(Dispatchers.IO) {
+            DownloadStorageHelper.saveFileToConfiguredFolder(
+                context = context,
+                source = outFile,
+                displayName = displayName,
+                mimeType = WebpageFormat.ZIP.mimeType,
+                customTreeUri = customTreeUri
+            )
         }
-        rememberMediaStoreUri(context, outFile.absolutePath, uri)
+        rememberMediaStoreUri(context, outFile.absolutePath, saveRes.uri?.let { Uri.parse(it) })
         return WebpageSaveResult(
             localFile = outFile,
-            displayName = displayName,
+            displayName = saveRes.savedDisplayName,
             format = WebpageFormat.ZIP,
             sizeBytes = outFile.length(),
             savedAssets = savedAssets.size,
             skippedAssets = skippedCount.get(),
-            mediaStoreUri = uri?.toString()
+            mediaStoreUri = saveRes.uri,
+            usedFallback = saveRes.usedFallback,
+            warningMessage = saveRes.warningMessage
         )
     }
 

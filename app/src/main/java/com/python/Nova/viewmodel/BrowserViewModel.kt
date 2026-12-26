@@ -4,6 +4,9 @@ import android.app.Application
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Environment
 import android.speech.tts.TextToSpeech
@@ -42,33 +45,58 @@ import com.python.Nova.data.db.TabGroupEntity
 import com.python.Nova.data.db.UserAgentEntity
 import com.python.Nova.data.db.UserScriptEntity
 import com.python.Nova.data.db.VaultItemEntity
+import com.python.Nova.download.DownloadStorageHelper
 import com.python.Nova.download.FastDownloadService
 import com.python.Nova.download.WebpageDownloadState
 import com.python.Nova.download.WebpageDownloader
 import com.python.Nova.download.WebpageFormat
 import com.python.Nova.media.MediaPlaybackService
+import com.python.Nova.notification.NovaNotificationHelper
 import com.python.Nova.model.BrowserScreen
 import com.python.Nova.model.BrowserTab
+import com.python.Nova.model.ConnectionHealth
 import com.python.Nova.model.DetectedMediaItem
+import com.python.Nova.model.DnsMode
 import com.python.Nova.model.ElementBlockEvent
+import com.python.Nova.model.FeedDiscoveryResult
 import com.python.Nova.model.GestureShortcutAction
+import com.python.Nova.model.HealthStatus
+import com.python.Nova.model.HomeWidgetType
 import com.python.Nova.model.HttpWarningState
 import com.python.Nova.model.NOVA_HOME_URL
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.PasswordPromptState
 import com.python.Nova.model.PdfViewerState
+import com.python.Nova.model.ProxyProtocol
 import com.python.Nova.model.ProxyStatus
 import com.python.Nova.model.ReaderContent
 import com.python.Nova.model.RssArticle
+import com.python.Nova.model.RssConnectionState
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.python.Nova.data.prefs.SiteSettingsStore
+import com.python.Nova.model.PendingOsPermissionRequest
+import com.python.Nova.model.PermDefault
+import com.python.Nova.model.SiteContentType
+import com.python.Nova.model.SiteDataStoreEntry
+import com.python.Nova.model.SitePermType
 import com.python.Nova.model.SitePermissionPrompt
+import com.python.Nova.model.SiteRuleValue
+import com.python.Nova.model.SiteSettingsState
 import com.python.Nova.model.SslErrorDialogState
 import com.python.Nova.model.ToolbarAction
 import com.python.Nova.model.TranslationState
+import com.python.Nova.model.BlockerLevel
+import com.python.Nova.model.FlightRadarState
+import com.python.Nova.model.StocksState
+import com.python.Nova.model.TrainStatusState
 import com.python.Nova.model.UserAgentPreset
 import com.python.Nova.model.VpnStatus
 import com.python.Nova.model.WeatherState
+import com.python.Nova.network.FaviconCache
 import com.python.Nova.network.HomeContentClient
 import com.python.Nova.network.NovaVpnService
+import com.python.Nova.network.WidgetsDataClient
 import com.python.Nova.security.CryptoHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -97,11 +125,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val adBlocker = app.adBlocker
     val proxyManager = app.proxyManager
     val webViewManager = WebViewManager(application, adBlocker)
+    val siteSettingsStore = SiteSettingsStore(application)
 
     val settings: StateFlow<NovaSettings> = repo.settings.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
         NovaSettings()
+    )
+
+    val siteSettingsState: StateFlow<SiteSettingsState> = siteSettingsStore.stateFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        SiteSettingsState()
     )
 
     val publicBookmarks: StateFlow<List<BookmarkEntity>> = repo.publicBookmarks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -128,15 +163,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val vpnStatus: StateFlow<VpnStatus> = NovaVpnService.vpnStatus
     val downloadSpeeds: StateFlow<Map<Long, Long>> = FastDownloadService.speedBytesPerSec
 
-    private val _tabs = MutableStateFlow<List<BrowserTab>>(listOf(BrowserTab()))
+    private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
     val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
 
-    private val _activeTabId = MutableStateFlow(_tabs.value.first().id)
+    private val _activeTabId = MutableStateFlow("")
     val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
 
     val activeTab: StateFlow<BrowserTab> = combine(_tabs, _activeTabId) { list, id ->
-        list.firstOrNull { it.id == id } ?: list.firstOrNull() ?: BrowserTab()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, _tabs.value.first())
+        list.firstOrNull { it.id == id } ?: list.firstOrNull() ?: BrowserTab(id = "", url = NOVA_HOME_URL, title = "New Tab")
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, BrowserTab(id = "", url = NOVA_HOME_URL, title = "New Tab"))
 
     private val _currentScreen = MutableStateFlow(BrowserScreen.BROWSER)
     val currentScreen: StateFlow<BrowserScreen> = _currentScreen.asStateFlow()
@@ -159,6 +194,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _rssLoading = MutableStateFlow(false)
     val rssLoading: StateFlow<Boolean> = _rssLoading.asStateFlow()
 
+    private val _rssStatuses = MutableStateFlow<Map<Long, RssConnectionState>>(emptyMap())
+    val rssStatuses: StateFlow<Map<Long, RssConnectionState>> = _rssStatuses.asStateFlow()
+
+    private val _dnsHealth = MutableStateFlow(ConnectionHealth(HealthStatus.OFF, "Off"))
+    val dnsHealth: StateFlow<ConnectionHealth> = _dnsHealth.asStateFlow()
+
+    private val _proxyHealth = MutableStateFlow(ConnectionHealth(HealthStatus.OFF, "Off"))
+    val proxyHealth: StateFlow<ConnectionHealth> = _proxyHealth.asStateFlow()
+
+    private val _flightRadarState = MutableStateFlow(FlightRadarState())
+    val flightRadarState: StateFlow<FlightRadarState> = _flightRadarState.asStateFlow()
+
+    private val _indiaStocksState = MutableStateFlow(StocksState())
+    val indiaStocksState: StateFlow<StocksState> = _indiaStocksState.asStateFlow()
+
+    private val _usStocksState = MutableStateFlow(StocksState())
+    val usStocksState: StateFlow<StocksState> = _usStocksState.asStateFlow()
+
+    private val _trainStatusState = MutableStateFlow(TrainStatusState())
+    val trainStatusState: StateFlow<TrainStatusState> = _trainStatusState.asStateFlow()
+
+    private val _isOnline = MutableStateFlow(false)
+    val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
+
     private val _snackbar = MutableStateFlow<String?>(null)
     val snackbar: StateFlow<String?> = _snackbar.asStateFlow()
 
@@ -167,6 +226,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _permissionPrompt = MutableStateFlow<SitePermissionPrompt?>(null)
     val permissionPrompt: StateFlow<SitePermissionPrompt?> = _permissionPrompt.asStateFlow()
+
+    private val _pendingOsPermission = MutableStateFlow<PendingOsPermissionRequest?>(null)
+    val pendingOsPermission: StateFlow<PendingOsPermissionRequest?> = _pendingOsPermission.asStateFlow()
+
+    private val _siteDataStoreEntries = MutableStateFlow<List<SiteDataStoreEntry>>(emptyList())
+    val siteDataStoreEntries: StateFlow<List<SiteDataStoreEntry>> = _siteDataStoreEntries.asStateFlow()
+
+    private val _siteDataStoreLoading = MutableStateFlow(false)
+    val siteDataStoreLoading: StateFlow<Boolean> = _siteDataStoreLoading.asStateFlow()
+
+    // In-memory only decisions for Incognito tabs (NEVER written to disk)
+    private val incognitoSessionPermDecisions = ConcurrentHashMap<String, SiteRuleValue>()
 
     private val _pageSourceText = MutableStateFlow("")
     val pageSourceText: StateFlow<String> = _pageSourceText.asStateFlow()
@@ -249,16 +320,57 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var saveSessionJob: Job? = null
     private var autoScrollJob: Job? = null
     private val pendingBlockedDelta = AtomicLong(0L)
+    private val pendingTrackerDelta = AtomicLong(0L)
     private val pendingBlockedByTab = ConcurrentHashMap<String, AtomicInteger>()
     private val lastProgressByTab = ConcurrentHashMap<String, Int>()
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var dnsTestJob: Job? = null
+    private var proxyTestJob: Job? = null
+    private val connectivityManager =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private fun checkIsOnline(): Boolean {
+        val cm = connectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            _isOnline.value = true
+            val s = settings.value
+            if (s.dnsMode != DnsMode.OFF) runDnsConnectionTest(s)
+            if (s.proxyProtocol != ProxyProtocol.OFF) runProxyConnectionTest(s)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            _isOnline.value = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+
+        override fun onLost(network: Network) {
+            val stillConnected = checkIsOnline()
+            _isOnline.value = stillConnected
+            if (!stillConnected) {
+                val s = settings.value
+                if (s.dnsMode != DnsMode.OFF) {
+                    _dnsHealth.value = ConnectionHealth(HealthStatus.FAILED, "Network disconnected")
+                }
+                if (s.proxyProtocol != ProxyProtocol.OFF) {
+                    _proxyHealth.value = ConnectionHealth(HealthStatus.FAILED, "Network disconnected")
+                }
+            }
+        }
+    }
 
     init {
+        _isOnline.value = checkIsOnline()
         viewModelScope.launch {
             repo.ensureDefaultsSeeded()
-            restoreSessionTabs()
+            // Never auto-add or auto-restore tabs on startup; 0 tabs displays the home page.
             refreshHomeContent()
+            refreshWidgets()
         }
         viewModelScope.launch {
             repo.adWhitelist.collect { list ->
@@ -282,8 +394,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            siteSettingsState.collect { ss ->
+                webViewManager.updateSiteSettings(ss)
+            }
+        }
+        viewModelScope.launch {
             repo.blockedElements.collect { list ->
                 cachedBlockedElements = list.groupBy { it.host.lowercase() }
+            }
+        }
+        viewModelScope.launch {
+            FastDownloadService.warnings.collect { warning ->
+                showMessage(warning)
             }
         }
         // Listen to Media Notification commands (Play/Pause, -10s, +10s, Stop)
@@ -311,6 +433,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (delta > 0L) {
                     runCatching { repo.incrementBlockedAds(delta) }
                 }
+                val tDelta = pendingTrackerDelta.getAndSet(0L)
+                if (tDelta > 0L) {
+                    runCatching { repo.incrementBlockedTrackers(tDelta) }
+                }
             }
         }
         viewModelScope.launch {
@@ -323,12 +449,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     lastNetKey = netKey
                     runCatching {
                         proxyManager.applySettings(s) { err ->
-                            if (err != null) showMessage(err)
+                            if (err != null) {
+                                showMessage(err)
+                                if (s.dnsMode != DnsMode.OFF) {
+                                    _dnsHealth.value = ConnectionHealth(HealthStatus.FAILED, err)
+                                }
+                                if (s.proxyProtocol != ProxyProtocol.OFF) {
+                                    _proxyHealth.value = ConnectionHealth(HealthStatus.FAILED, err)
+                                }
+                            }
                         }
                     }.onFailure { err ->
-                        showMessage("Proxy error: ${err.message ?: "failed to apply"}")
+                        val msg = "Proxy error: ${err.message ?: "failed to apply"}"
+                        showMessage(msg)
+                        if (s.proxyProtocol != ProxyProtocol.OFF) {
+                            _proxyHealth.value = ConnectionHealth(HealthStatus.FAILED, msg)
+                        }
+                    }
+                    if (s.dnsMode == DnsMode.OFF) {
+                        _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+                    } else {
+                        runDnsConnectionTest(s)
+                    }
+                    if (s.proxyProtocol == ProxyProtocol.OFF) {
+                        _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+                        _proxyTestResult.value = null
+                    } else {
+                        runProxyConnectionTest(s)
                     }
                 }
+                adBlocker.updateConfig(
+                    masterEnabled = s.adBlockEnabled,
+                    blockAdsEnabled = s.blockAdsEnabled,
+                    blockTrackersEnabled = s.blockTrackersEnabled,
+                    blockerLevel = s.blockerLevel,
+                    customBlockListRaw = s.customBlockHosts,
+                    customAllowListRaw = s.customAllowHosts
+                )
                 val webKey = s.webSettingsKey()
                 val cookieChanged = lastCookieHide != null && lastCookieHide != s.cookieBannerHidingEnabled
                 if (webKey != lastWebKey || cookieChanged) {
@@ -347,6 +504,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tts = TextToSpeech(application) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) tts?.language = Locale.getDefault()
+        }
+        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
+        viewModelScope.launch {
+            proxyManager.localProxyServer.status.collect { st ->
+                val err = st.lastError
+                if (!err.isNullOrBlank()) {
+                    val s = settings.value
+                    if (s.proxyProtocol != ProxyProtocol.OFF && err.contains("proxy", ignoreCase = true) ||
+                        s.proxyProtocol != ProxyProtocol.OFF && err.contains("SOCKS", ignoreCase = true)
+                    ) {
+                        _proxyHealth.value = ConnectionHealth(HealthStatus.FAILED, err)
+                    }
+                    if (s.dnsMode != DnsMode.OFF && err.contains("DoH", ignoreCase = true)) {
+                        _dnsHealth.value = ConnectionHealth(HealthStatus.FAILED, err)
+                    }
+                }
+            }
         }
     }
 
@@ -378,6 +552,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     runCatching { repo.incrementBlockedAds(globalDelta) }
                 }
             }
+            val trackerDelta = pendingTrackerDelta.getAndSet(0L)
+            if (trackerDelta > 0L) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { repo.incrementBlockedTrackers(trackerDelta) }
+                }
+            }
             if (tab != null && !tab.isIncognito && UrlUtils.isSafeNavigableUrl(url) && url != NOVA_HOME_URL) {
                 viewModelScope.launch { repo.addHistory(title, url) }
             }
@@ -400,6 +580,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             // Pure in-memory atomic increment only (zero disk, DB, logging, coroutine launch, or UI update on IO thread).
             pendingBlockedByTab.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
             pendingBlockedDelta.incrementAndGet()
+        },
+        onTrackerBlocked = { tabId ->
+            pendingBlockedByTab.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
+            pendingTrackerDelta.incrementAndGet()
         },
         onSslError = { url, host, reason, handler ->
             _sslErrorDialog.value = SslErrorDialogState(url, host, reason, handler)
@@ -438,12 +622,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         },
         onOpenExternalScheme = { url ->
-            runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                app.startActivity(intent)
-            }.onFailure { showMessage("No app available to handle this link.") }
+            handleExternalAppRequest(_activeTabId.value, UrlUtils.extractHost(activeTab.value.url).orEmpty(), url, null)
+        },
+        onAdultSiteBlocked = { _, host ->
+            showMessage("Blocked by 18+ filter: $host")
+        },
+        onJsPermissionAsk = { tabId, host, permType ->
+            handleJsPermissionAsk(tabId, host, permType)
+        },
+        onExternalAppRequest = { tabId, pageHost, url, fallbackUrl ->
+            handleExternalAppRequest(tabId, pageHost, url, fallbackUrl)
         },
         getBlockedElementsForHost = { host ->
             cachedBlockedElements[host.lowercase()].orEmpty()
@@ -612,6 +800,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun loadUrlInActiveTab(url: String) {
         val safeUrl = if (url == NOVA_HOME_URL) NOVA_HOME_URL else UrlUtils.resolveInput(url, settings.value.searchEngine)
+        // Zero tabs + going home keeps zero tabs without creating one automatically.
+        if (safeUrl == NOVA_HOME_URL && (_tabs.value.isEmpty() || _activeTabId.value.isBlank())) {
+            _currentScreen.value = BrowserScreen.BROWSER
+            return
+        }
         // HTTPS-Only Mode guard for typed/clicked HTTP URLs
         if (safeUrl.startsWith("http://", ignoreCase = true) && settings.value.httpsOnlyMode) {
             val host = UrlUtils.extractHost(safeUrl).orEmpty()
@@ -619,6 +812,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _httpWarning.value = HttpWarningState(_activeTabId.value, safeUrl, host)
                 return
             }
+        }
+        // Zero tabs + user searches or opens a link/shortcut => create a tab explicitly now.
+        if (_tabs.value.isEmpty() || _activeTabId.value.isBlank()) {
+            openNewTab(safeUrl, isIncognito = false)
+            return
         }
         val tabId = _activeTabId.value
         _detectedMedia.value = emptyList()
@@ -785,16 +983,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewManager.destroyTab(tabId, closing.isIncognito)
         val remaining = currentList.filterNot { it.id == tabId }
         if (remaining.isEmpty()) {
-            val fresh = BrowserTab()
-            _tabs.value = listOf(fresh)
-            _activeTabId.value = fresh.id
+            _tabs.value = emptyList()
+            _activeTabId.value = ""
         } else {
             _tabs.value = remaining
             if (_activeTabId.value == tabId) {
                 _activeTabId.value = remaining.last().id
             }
+            webViewManager.setActiveTab(_activeTabId.value, settings.value.backgroundAudioEnabled)
         }
-        webViewManager.setActiveTab(_activeTabId.value, settings.value.backgroundAudioEnabled)
         scheduleSaveSession()
     }
 
@@ -803,16 +1000,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         incognitoIds.forEach { webViewManager.destroyTab(it, isIncognito = true) }
         val remaining = _tabs.value.filterNot { it.isIncognito }
         if (remaining.isEmpty()) {
-            val fresh = BrowserTab()
-            _tabs.value = listOf(fresh)
-            _activeTabId.value = fresh.id
+            _tabs.value = emptyList()
+            _activeTabId.value = ""
         } else {
             _tabs.value = remaining
             if (_activeTabId.value in incognitoIds) {
                 _activeTabId.value = remaining.last().id
             }
+            webViewManager.setActiveTab(_activeTabId.value, settings.value.backgroundAudioEnabled)
         }
-        webViewManager.setActiveTab(_activeTabId.value, settings.value.backgroundAudioEnabled)
         showMessage("Closed ${incognitoIds.size} incognito tab(s) and cleared session data.")
         scheduleSaveSession()
     }
@@ -921,7 +1117,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val siteRule = cachedSiteUas[host]
             if (siteRule != null) return siteRule.userAgentString
         }
-        if (isDesktop) return UserAgentPreset.DESKTOP_CHROME.userAgent
+        val ss = siteSettingsState.value
+        val desktopOverride = if (!host.isNullOrBlank()) ss.getSiteContentOverride(host, SiteContentType.DESKTOP_SITE) else null
+        val wantDesktop = isDesktop || (desktopOverride ?: ss.getContentDefault(SiteContentType.DESKTOP_SITE))
+        if (wantDesktop) return UserAgentPreset.DESKTOP_CHROME.userAgent
         val globalId = settings.value.globalUserAgentId
         UserAgentPreset.entries.firstOrNull { it.id == globalId }?.let { return it.userAgent }
         val customId = globalId.removePrefix("custom_").toLongOrNull()
@@ -1028,19 +1227,47 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewManager.captureFullPageScreenshot(tab.id, file)
             .onSuccess { saved ->
                 viewModelScope.launch {
+                    val currentSettings = settings.value
+                    val saveRes = withContext(Dispatchers.IO) {
+                        DownloadStorageHelper.saveFileToConfiguredFolder(
+                            context = app,
+                            source = saved,
+                            displayName = saved.name,
+                            mimeType = "image/png",
+                            customTreeUri = currentSettings.downloadFolderUri
+                        )
+                    }
+                    DownloadStorageHelper.rememberSavedUri(app, saved.absolutePath, saveRes.uri)
                     repo.addDownload(
                         DownloadEntity(
-                            fileName = saved.name,
+                            fileName = saveRes.savedDisplayName,
                             url = tab.url,
                             mimeType = "image/png",
                             localPath = saved.absolutePath,
                             status = "Completed",
-                            bytesTotal = saved.length()
+                            bytesTotal = saved.length(),
+                            errorMessage = saveRes.warningMessage.orEmpty()
                         )
+                    )
+                    val dest = DownloadStorageHelper.describeSaveDestination(
+                        currentSettings.downloadFolderUri,
+                        currentSettings.downloadFolderLabel,
+                        saveRes.usedFallback
+                    )
+                    if (!saveRes.warningMessage.isNullOrBlank()) {
+                        showMessage(saveRes.warningMessage)
+                    } else {
+                        showMessage("Screenshot saved: ${saveRes.savedDisplayName} ($dest)")
+                    }
+                    NovaNotificationHelper.postOtherAlert(
+                        context = app,
+                        settings = currentSettings,
+                        notificationId = 4101,
+                        title = "Screenshot saved",
+                        body = "${saveRes.savedDisplayName} • $dest"
                     )
                 }
                 shareFile(saved, "image/png", "Share full-page screenshot")
-                showMessage("Full-page screenshot saved: ${saved.name}")
             }
             .onFailure { showMessage("Screenshot failed: ${it.message}") }
     }
@@ -1185,17 +1412,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (isCancelled()) throw CancellationException("Cancelled")
 
+                val currentSettings = settings.value
                 val result = when (snapshot.format) {
                     WebpageFormat.MHT -> WebpageDownloader.saveAsMht(
                         context = app,
                         webView = wv,
                         baseName = safeBase,
+                        customTreeUri = currentSettings.downloadFolderUri,
                         onStatus = onStatus
                     )
                     WebpageFormat.PDF -> WebpageDownloader.saveAsPdf(
                         context = app,
                         webView = wv,
                         baseName = safeBase,
+                        customTreeUri = currentSettings.downloadFolderUri,
                         onStatus = onStatus,
                         isCancelled = isCancelled
                     )
@@ -1204,8 +1434,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         webView = wv,
                         pageUrl = snapshot.pageUrl,
                         baseName = safeBase,
-                        settings = settings.value,
+                        settings = currentSettings,
                         proxyManager = proxyManager,
+                        customTreeUri = currentSettings.downloadFolderUri,
                         onStatus = onStatus,
                         isCancelled = isCancelled
                     )
@@ -1220,14 +1451,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                 )
 
-                val summary = if (result.format == WebpageFormat.ZIP) {
+                val destLabel = DownloadStorageHelper.describeSaveDestination(
+                    customTreeUri = currentSettings.downloadFolderUri,
+                    customLabel = currentSettings.downloadFolderLabel,
+                    usedFallback = result.usedFallback
+                )
+                val summary = if (!result.warningMessage.isNullOrBlank()) {
+                    result.warningMessage
+                } else if (result.format == WebpageFormat.ZIP) {
                     if (result.skippedAssets > 0) {
-                        "Saved ${result.displayName} (${result.savedAssets} assets, ${result.skippedAssets} skipped)"
+                        "Saved ${result.displayName} to $destLabel (${result.savedAssets} assets, ${result.skippedAssets} skipped)"
                     } else {
-                        "Saved ${result.displayName} (${result.savedAssets} assets)"
+                        "Saved ${result.displayName} to $destLabel (${result.savedAssets} assets)"
                     }
                 } else {
-                    "Saved ${result.displayName} to Downloads & Offline Pages"
+                    "Saved ${result.displayName} to $destLabel & Offline Pages"
                 }
                 _webpageDownloadState.update {
                     it.copy(
@@ -1238,6 +1476,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         skippedResources = result.skippedAssets
                     )
                 }
+                NovaNotificationHelper.postOtherAlert(
+                    context = app,
+                    settings = currentSettings,
+                    notificationId = 4102,
+                    title = "Webpage saved",
+                    body = "${result.displayName} • $destLabel"
+                )
                 showMessage(summary)
             } catch (_: CancellationException) {
                 showMessage("Webpage download cancelled.")
@@ -1357,6 +1602,82 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         FastDownloadService.cancel(app, item.id)
     }
 
+    fun setCustomDownloadFolder(treeUri: Uri) {
+        val persisted = DownloadStorageHelper.persistTreePermission(app, treeUri)
+        if (!persisted) {
+            showMessage("Could not save permission for that folder. Using default Downloads folder.")
+            return
+        }
+        val oldUri = settings.value.downloadFolderUri
+        if (oldUri.isNotBlank() && oldUri != treeUri.toString()) {
+            DownloadStorageHelper.releaseTreePermission(app, oldUri)
+        }
+        val label = DownloadStorageHelper.formatTreeUriLabel(treeUri)
+        viewModelScope.launch {
+            repo.updateSettings {
+                it.copy(
+                    downloadFolderUri = treeUri.toString(),
+                    downloadFolderLabel = label
+                )
+            }
+            showMessage("Download folder set to $label")
+        }
+    }
+
+    fun resetDownloadFolder() {
+        val oldUri = settings.value.downloadFolderUri
+        if (oldUri.isNotBlank()) {
+            DownloadStorageHelper.releaseTreePermission(app, oldUri)
+        }
+        viewModelScope.launch {
+            repo.updateSettings {
+                it.copy(
+                    downloadFolderUri = "",
+                    downloadFolderLabel = ""
+                )
+            }
+            showMessage("Download folder reset to ${DownloadStorageHelper.DEFAULT_FOLDER_LABEL}")
+        }
+    }
+
+    fun exportBackupToConfiguredFolder() {
+        viewModelScope.launch {
+            runCatching {
+                val currentSettings = settings.value
+                val json = repo.exportBackupJson()
+                val fileName = "nova_browser_backup_${System.currentTimeMillis()}.json"
+                val saveRes = withContext(Dispatchers.IO) {
+                    DownloadStorageHelper.saveTextToConfiguredFolder(
+                        context = app,
+                        text = json,
+                        displayName = fileName,
+                        mimeType = "application/json",
+                        customTreeUri = currentSettings.downloadFolderUri
+                    )
+                }
+                val dest = DownloadStorageHelper.describeSaveDestination(
+                    customTreeUri = currentSettings.downloadFolderUri,
+                    customLabel = currentSettings.downloadFolderLabel,
+                    usedFallback = saveRes.usedFallback
+                )
+                if (!saveRes.warningMessage.isNullOrBlank()) {
+                    showMessage(saveRes.warningMessage)
+                } else {
+                    showMessage("Backup exported: ${saveRes.savedDisplayName} ($dest)")
+                }
+                NovaNotificationHelper.postOtherAlert(
+                    context = app,
+                    settings = currentSettings,
+                    notificationId = 4103,
+                    title = "Backup exported",
+                    body = "${saveRes.savedDisplayName} • $dest"
+                )
+            }.onFailure { err ->
+                showMessage("Export failed: ${err.message}")
+            }
+        }
+    }
+
     // Bookmarks
     fun toggleBookmarkCurrentPage(isPrivate: Boolean = false) {
         val tab = activeTab.value
@@ -1374,67 +1695,461 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Site Permissions
+    // Site Settings & Runtime Permissions (NEVER auto-grant; Incognito decisions are never saved)
+    private fun hasAndroidPermissions(perms: List<String>): Boolean =
+        perms.all { ContextCompat.checkSelfPermission(app, it) == PackageManager.PERMISSION_GRANTED }
+
     private fun handleSitePermissionRequest(request: PermissionRequest) {
         val host = request.origin?.host?.lowercase().orEmpty()
-        val stored = cachedPermissions[host]
-        val needsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-        val needsMic = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-        val autoGrant = (!needsCamera || stored?.cameraAllowed == true) && (!needsMic || stored?.microphoneAllowed == true)
-        val autoDeny = (needsCamera && stored?.cameraAllowed == false) || (needsMic && stored?.microphoneAllowed == false)
-        when {
-            autoDeny -> request.deny()
-            autoGrant && (needsCamera || needsMic) -> request.grant(request.resources)
-            else -> _permissionPrompt.value = SitePermissionPrompt(
-                origin = host.ifBlank { "This website" },
-                resources = request.resources.map {
-                    when (it) {
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "Camera"
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "Microphone"
-                        else -> it
-                    }
-                },
-                webPermissionRequest = request
-            )
+        val tab = activeTab.value
+        val isInc = tab.isIncognito
+        val ss = siteSettingsState.value
+        val resources = request.resources.toList()
+
+        // Protected DRM Media ID request
+        if (resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID) && resources.size == 1) {
+            val contentOverride = ss.getSiteContentOverride(host, SiteContentType.PROTECTED_CONTENT)
+            val enabledGlobal = ss.getContentDefault(SiteContentType.PROTECTED_CONTENT)
+            when {
+                contentOverride == false || (contentOverride == null && !enabledGlobal) -> request.deny()
+                contentOverride == true -> request.grant(request.resources)
+                else -> _permissionPrompt.value = SitePermissionPrompt(
+                    origin = host.ifBlank { "This website" },
+                    resources = listOf("Protected content (DRM)"),
+                    webPermissionRequest = request,
+                    isIncognito = isInc,
+                    allowRemember = !isInc
+                )
+            }
+            return
         }
+
+        val needsCamera = resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        val needsMic = resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+        if (!needsCamera && !needsMic) {
+            request.deny()
+            return
+        }
+
+        val camRule = if (needsCamera) ss.effectivePerm(host, SitePermType.CAMERA) else SiteRuleValue.DEFAULT
+        val micRule = if (needsMic) ss.effectivePerm(host, SitePermType.MICROPHONE) else SiteRuleValue.DEFAULT
+        val incCam = if (isInc && needsCamera) incognitoSessionPermDecisions["${tab.id}|$host|camera"] else null
+        val incMic = if (isInc && needsMic) incognitoSessionPermDecisions["${tab.id}|$host|microphone"] else null
+
+        val denied = (needsCamera && (incCam == SiteRuleValue.BLOCK || (incCam == null && camRule == SiteRuleValue.BLOCK))) ||
+            (needsMic && (incMic == SiteRuleValue.BLOCK || (incMic == null && micRule == SiteRuleValue.BLOCK)))
+        if (denied) {
+            request.deny()
+            return
+        }
+
+        val allowedBySite = (!needsCamera || incCam == SiteRuleValue.ALLOW || (!isInc && ss.getSitePermRule(host, SitePermType.CAMERA) == SiteRuleValue.ALLOW)) &&
+            (!needsMic || incMic == SiteRuleValue.ALLOW || (!isInc && ss.getSitePermRule(host, SitePermType.MICROPHONE) == SiteRuleValue.ALLOW))
+        val neededOs = buildList {
+            if (needsCamera) add(android.Manifest.permission.CAMERA)
+            if (needsMic) add(android.Manifest.permission.RECORD_AUDIO)
+        }
+
+        if (allowedBySite) {
+            if (hasAndroidPermissions(neededOs)) {
+                request.grant(request.resources)
+            } else {
+                _pendingOsPermission.value = PendingOsPermissionRequest(
+                    permissions = neededOs,
+                    origin = host,
+                    permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
+                    remember = false,
+                    isIncognito = isInc,
+                    onResult = { ok ->
+                        if (ok) request.grant(request.resources) else {
+                            request.deny()
+                            showMessage("Android permission denied for ${host.ifBlank { "this site" }}.")
+                        }
+                    }
+                )
+            }
+            return
+        }
+
+        _permissionPrompt.value = SitePermissionPrompt(
+            origin = host.ifBlank { "This website" },
+            resources = resources.map {
+                when (it) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "Camera"
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "Microphone"
+                    PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> "Protected content (DRM)"
+                    else -> it
+                }
+            },
+            webPermissionRequest = request,
+            isIncognito = isInc,
+            permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
+            allowRemember = !isInc
+        )
     }
 
     private fun handleGeolocationRequest(origin: String, callback: GeolocationPermissions.Callback) {
         val host = UrlUtils.extractHost(origin).orEmpty()
-        val stored = cachedPermissions[host]
-        when (stored?.locationAllowed) {
-            true -> callback.invoke(origin, true, false)
-            false -> callback.invoke(origin, false, false)
-            null -> _permissionPrompt.value = SitePermissionPrompt(
+        val tab = activeTab.value
+        val isInc = tab.isIncognito
+        val ss = siteSettingsState.value
+        val incDecision = if (isInc) incognitoSessionPermDecisions["${tab.id}|$host|location"] else null
+        val savedRule = if (isInc) incDecision ?: SiteRuleValue.DEFAULT else ss.getSitePermRule(host, SitePermType.LOCATION)
+        val effRule = if (savedRule != SiteRuleValue.DEFAULT) savedRule else {
+            if (ss.getPermDefault(SitePermType.LOCATION) == PermDefault.BLOCK) SiteRuleValue.BLOCK else SiteRuleValue.DEFAULT
+        }
+        val osPerms = SitePermType.LOCATION.androidPermissions
+
+        when {
+            effRule == SiteRuleValue.BLOCK -> callback.invoke(origin, false, false)
+            savedRule == SiteRuleValue.ALLOW -> {
+                if (hasAndroidPermissions(osPerms)) {
+                    callback.invoke(origin, true, false)
+                } else {
+                    _pendingOsPermission.value = PendingOsPermissionRequest(
+                        permissions = osPerms,
+                        origin = host.ifBlank { origin },
+                        permType = SitePermType.LOCATION,
+                        remember = false,
+                        isIncognito = isInc,
+                        onResult = { ok ->
+                            callback.invoke(origin, ok, false)
+                            if (!ok) showMessage("Location permission denied.")
+                        }
+                    )
+                }
+            }
+            else -> _permissionPrompt.value = SitePermissionPrompt(
                 origin = host.ifBlank { origin },
                 resources = listOf("Location"),
                 isGeolocation = true,
-                geoCallback = { o, allow, retain -> callback.invoke(o, allow, retain) }
+                geoCallback = { o, allow, retain -> callback.invoke(o, allow, retain) },
+                isIncognito = isInc,
+                permType = SitePermType.LOCATION,
+                allowRemember = !isInc
             )
         }
+    }
+
+    private fun handleJsPermissionAsk(tabId: String, host: String, permType: SitePermType) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        val isInc = tab.isIncognito
+        if (isInc && incognitoSessionPermDecisions.containsKey("$tabId|$host|${permType.id}")) return
+        if (_permissionPrompt.value != null) return
+        _permissionPrompt.value = SitePermissionPrompt(
+            origin = host,
+            resources = listOf(permType.displayName),
+            isIncognito = isInc,
+            permType = permType,
+            titleOverride = "${permType.displayName} request",
+            messageOverride = "$host requested access to ${permType.displayName}. ${if (isInc) "Incognito choices are not saved." else "Allowing will save for this site and reload."}",
+            allowRemember = !isInc,
+            reloadOnAllow = true
+        )
+    }
+
+    private fun handleExternalAppRequest(tabId: String, pageHost: String, url: String, fallbackUrl: String?) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: activeTab.value
+        val isInc = tab.isIncognito
+        val host = pageHost.lowercase().trim()
+        val ss = siteSettingsState.value
+        val incRule = if (isInc) incognitoSessionPermDecisions["$tabId|$host|apps_on_device"] else null
+        val savedRule = if (isInc) incRule ?: SiteRuleValue.DEFAULT else ss.getSitePermRule(host, SitePermType.APPS_ON_DEVICE)
+        val effRule = if (savedRule != SiteRuleValue.DEFAULT) savedRule else {
+            if (ss.getPermDefault(SitePermType.APPS_ON_DEVICE) == PermDefault.BLOCK) SiteRuleValue.BLOCK else SiteRuleValue.DEFAULT
+        }
+        when {
+            effRule == SiteRuleValue.BLOCK -> {
+                showMessage("Blocked opening external app.")
+                if (!fallbackUrl.isNullOrBlank() && UrlUtils.isSafeNavigableUrl(fallbackUrl)) {
+                    loadUrlInActiveTab(fallbackUrl)
+                }
+            }
+            savedRule == SiteRuleValue.ALLOW -> launchExternalUrlSafely(url)
+            else -> _permissionPrompt.value = SitePermissionPrompt(
+                origin = host.ifBlank { "This website" },
+                resources = listOf("Apps on device"),
+                isIncognito = isInc,
+                permType = SitePermType.APPS_ON_DEVICE,
+                pendingExternalUrl = url,
+                titleOverride = "Open external app?",
+                messageOverride = "${host.ifBlank { "This website" }} wants to open an external app:\n${url.take(120)}",
+                allowRemember = !isInc
+            )
+        }
+    }
+
+    private fun launchExternalUrlSafely(url: String) {
+        runCatching {
+            val intent = if (url.startsWith("intent://", ignoreCase = true)) {
+                Intent.parseUri(url, Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    selector = null
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            app.startActivity(intent)
+        }.onFailure {
+            showMessage("No app available to handle this link.")
+        }
+    }
+
+    fun onOsPermissionResult(granted: Boolean) {
+        val pending = _pendingOsPermission.value ?: return
+        _pendingOsPermission.value = null
+        pending.onResult(granted)
     }
 
     fun resolvePermissionPrompt(allow: Boolean, remember: Boolean) {
         val prompt = _permissionPrompt.value ?: return
         _permissionPrompt.value = null
-        if (prompt.isGeolocation) {
-            prompt.geoCallback?.invoke(prompt.origin, allow, remember)
-            if (remember) {
+        val shouldPersist = remember && !prompt.isIncognito
+        val host = prompt.origin.lowercase().trim()
+        val tabId = _activeTabId.value
+
+        if (prompt.pendingExternalUrl != null) {
+            if (allow) launchExternalUrlSafely(prompt.pendingExternalUrl)
+            if (prompt.isIncognito && host.isNotBlank()) {
+                incognitoSessionPermDecisions["$tabId|$host|apps_on_device"] = if (allow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+            } else if (shouldPersist && host.isNotBlank() && host != "this website") {
                 viewModelScope.launch {
-                    val cur = repo.getSitePermission(prompt.origin) ?: SitePermissionEntity(host = prompt.origin)
-                    repo.upsertSitePermission(cur.copy(locationAllowed = allow, updatedAt = System.currentTimeMillis()))
+                    siteSettingsStore.setSitePermRule(host, SitePermType.APPS_ON_DEVICE, if (allow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
                 }
             }
-        } else {
-            val req = prompt.webPermissionRequest
-            if (allow) req?.grant(req.resources) else req?.deny()
-            if (remember && req != null) {
-                viewModelScope.launch {
-                    val cur = repo.getSitePermission(prompt.origin) ?: SitePermissionEntity(host = prompt.origin)
-                    val cam = if (req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) allow else cur.cameraAllowed
-                    val mic = if (req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) allow else cur.microphoneAllowed
-                    repo.upsertSitePermission(cur.copy(cameraAllowed = cam, microphoneAllowed = mic, updatedAt = System.currentTimeMillis()))
+            return
+        }
+
+        if (prompt.isGeolocation) {
+            val osPerms = SitePermType.LOCATION.androidPermissions
+            if (allow && !hasAndroidPermissions(osPerms)) {
+                _pendingOsPermission.value = PendingOsPermissionRequest(
+                    permissions = osPerms,
+                    origin = host,
+                    permType = SitePermType.LOCATION,
+                    remember = shouldPersist,
+                    isIncognito = prompt.isIncognito,
+                    onResult = { ok ->
+                        prompt.geoCallback?.invoke(prompt.origin, ok, shouldPersist && ok)
+                        if (prompt.isIncognito) {
+                            incognitoSessionPermDecisions["$tabId|$host|location"] = if (ok) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+                        } else if (shouldPersist && host.isNotBlank()) {
+                            viewModelScope.launch {
+                                siteSettingsStore.setSitePermRule(host, SitePermType.LOCATION, if (ok) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
+                                val cur = repo.getSitePermission(host) ?: SitePermissionEntity(host = host)
+                                repo.upsertSitePermission(cur.copy(locationAllowed = ok, updatedAt = System.currentTimeMillis()))
+                            }
+                        }
+                        if (!ok) showMessage("Location permission denied.")
+                    }
+                )
+            } else {
+                prompt.geoCallback?.invoke(prompt.origin, allow, shouldPersist && allow)
+                if (prompt.isIncognito && host.isNotBlank()) {
+                    incognitoSessionPermDecisions["$tabId|$host|location"] = if (allow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+                } else if (shouldPersist && host.isNotBlank()) {
+                    viewModelScope.launch {
+                        siteSettingsStore.setSitePermRule(host, SitePermType.LOCATION, if (allow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
+                        val cur = repo.getSitePermission(host) ?: SitePermissionEntity(host = host)
+                        repo.upsertSitePermission(cur.copy(locationAllowed = allow, updatedAt = System.currentTimeMillis()))
+                    }
                 }
+            }
+            return
+        }
+
+        val req = prompt.webPermissionRequest
+        if (req != null) {
+            val resources = req.resources.toList()
+            val needsCamera = resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+            val needsMic = resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+            val needsProtected = resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)
+            val neededOs = buildList {
+                if (needsCamera) add(android.Manifest.permission.CAMERA)
+                if (needsMic) add(android.Manifest.permission.RECORD_AUDIO)
+            }
+            val commitWebChoice: (Boolean) -> Unit = { finalAllow ->
+                if (finalAllow) req.grant(req.resources) else req.deny()
+                if (prompt.isIncognito && host.isNotBlank()) {
+                    if (needsCamera) incognitoSessionPermDecisions["$tabId|$host|camera"] = if (finalAllow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+                    if (needsMic) incognitoSessionPermDecisions["$tabId|$host|microphone"] = if (finalAllow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+                } else if (shouldPersist && host.isNotBlank() && host != "this website") {
+                    viewModelScope.launch {
+                        if (needsCamera) siteSettingsStore.setSitePermRule(host, SitePermType.CAMERA, if (finalAllow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
+                        if (needsMic) siteSettingsStore.setSitePermRule(host, SitePermType.MICROPHONE, if (finalAllow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
+                        if (needsProtected) siteSettingsStore.setSiteContentOverride(host, SiteContentType.PROTECTED_CONTENT, finalAllow)
+                        if (needsCamera || needsMic) {
+                            val cur = repo.getSitePermission(host) ?: SitePermissionEntity(host = host)
+                            repo.upsertSitePermission(
+                                cur.copy(
+                                    cameraAllowed = if (needsCamera) finalAllow else cur.cameraAllowed,
+                                    microphoneAllowed = if (needsMic) finalAllow else cur.microphoneAllowed,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (allow && neededOs.isNotEmpty() && !hasAndroidPermissions(neededOs)) {
+                _pendingOsPermission.value = PendingOsPermissionRequest(
+                    permissions = neededOs,
+                    origin = host,
+                    permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
+                    remember = shouldPersist,
+                    isIncognito = prompt.isIncognito,
+                    onResult = { ok ->
+                        commitWebChoice(ok)
+                        if (!ok) showMessage("Android permission denied.")
+                    }
+                )
+            } else {
+                commitWebChoice(allow)
+            }
+            return
+        }
+
+        // JS-triggered permission ask (Clipboard, Motion sensors, Local network)
+        val permType = prompt.permType
+        if (permType != null && host.isNotBlank()) {
+            if (prompt.isIncognito) {
+                incognitoSessionPermDecisions["$tabId|$host|${permType.id}"] = if (allow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+            } else if (shouldPersist) {
+                viewModelScope.launch {
+                    siteSettingsStore.setSitePermRule(host, permType, if (allow) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
+                    if (allow && prompt.reloadOnAllow) {
+                        webViewManager.getWebView(tabId)?.reload()
+                    }
+                }
+            }
+            if (!prompt.isIncognito && allow && !shouldPersist) {
+                showMessage("Allowing ${permType.displayName} once requires enabling 'Remember' for $host.")
+            }
+        }
+    }
+
+    // Site Settings Actions
+    fun setSitePermDefault(type: SitePermType, default: PermDefault) {
+        viewModelScope.launch { siteSettingsStore.setPermDefault(type, default) }
+    }
+
+    fun setSitePermRule(host: String, type: SitePermType, value: SiteRuleValue) {
+        viewModelScope.launch {
+            siteSettingsStore.setSitePermRule(host, type, value)
+            if (type == SitePermType.CAMERA || type == SitePermType.MICROPHONE || type == SitePermType.LOCATION) {
+                val clean = host.lowercase().trim()
+                val cur = repo.getSitePermission(clean) ?: SitePermissionEntity(host = clean)
+                val boolVal = when (value) {
+                    SiteRuleValue.ALLOW -> true
+                    SiteRuleValue.BLOCK -> false
+                    SiteRuleValue.DEFAULT -> null
+                }
+                val updated = when (type) {
+                    SitePermType.CAMERA -> cur.copy(cameraAllowed = boolVal, updatedAt = System.currentTimeMillis())
+                    SitePermType.MICROPHONE -> cur.copy(microphoneAllowed = boolVal, updatedAt = System.currentTimeMillis())
+                    SitePermType.LOCATION -> cur.copy(locationAllowed = boolVal, updatedAt = System.currentTimeMillis())
+                    else -> cur
+                }
+                if (updated.cameraAllowed == null && updated.microphoneAllowed == null && updated.locationAllowed == null) {
+                    repo.deleteSitePermission(cur)
+                } else {
+                    repo.upsertSitePermission(updated)
+                }
+            }
+        }
+    }
+
+    fun resetAllSitePermRules(type: SitePermType) {
+        viewModelScope.launch { siteSettingsStore.resetAllPermRules(type) }
+    }
+
+    fun setSiteContentDefault(type: SiteContentType, enabled: Boolean) {
+        viewModelScope.launch {
+            siteSettingsStore.setContentDefault(type, enabled)
+            when (type) {
+                SiteContentType.JAVASCRIPT -> repo.updateSettings { it.copy(javaScriptEnabled = enabled) }
+                SiteContentType.THIRD_PARTY_COOKIES -> repo.updateSettings { it.copy(blockThirdPartyCookies = !enabled) }
+                SiteContentType.POPUPS_REDIRECTS -> repo.updateSettings { it.copy(blockPopups = !enabled) }
+                SiteContentType.INTRUSIVE_ADS -> repo.updateSettings { it.copy(adBlockEnabled = !enabled, blockAdsEnabled = !enabled) }
+                else -> Unit
+            }
+        }
+    }
+
+    fun setSiteContentOverride(host: String, type: SiteContentType, enabled: Boolean?) {
+        viewModelScope.launch {
+            siteSettingsStore.setSiteContentOverride(host, type, enabled)
+            if (type == SiteContentType.INTRUSIVE_ADS) {
+                val clean = host.lowercase().trim()
+                if (enabled == true) repo.addWhitelistHost(clean)
+                else repo.removeWhitelistHost(clean)
+            }
+        }
+    }
+
+    fun resetAllSiteContentRules(type: SiteContentType) {
+        viewModelScope.launch { siteSettingsStore.resetAllContentRules(type) }
+    }
+
+    // Site Data Store
+    fun refreshSiteDataStore() {
+        _siteDataStoreLoading.value = true
+        webViewManager.fetchWebStorageOrigins { origins ->
+            viewModelScope.launch {
+                val usageList = runCatching { repo.siteDataUsage.first() }.getOrDefault(emptyList())
+                val merged = mutableMapOf<String, SiteDataStoreEntry>()
+                usageList.forEach { u ->
+                    val h = u.host.lowercase().trim()
+                    if (h.isNotBlank()) {
+                        merged[h] = SiteDataStoreEntry(
+                            host = h,
+                            origin = "https://$h/",
+                            storageBytes = 0L,
+                            trackedBytes = (u.bytesReceived + u.bytesSent).coerceAtLeast(0L),
+                            quotaBytes = 0L,
+                            hasWebStorage = false
+                        )
+                    }
+                }
+                origins.forEach { (origin, pair) ->
+                    val host = UrlUtils.extractHost(origin)?.lowercase() ?: origin.lowercase()
+                    val existing = merged[host]
+                    merged[host] = SiteDataStoreEntry(
+                        host = host,
+                        origin = origin,
+                        storageBytes = (existing?.storageBytes ?: 0L) + pair.first,
+                        trackedBytes = existing?.trackedBytes ?: 0L,
+                        quotaBytes = maxOf(existing?.quotaBytes ?: 0L, pair.second),
+                        hasWebStorage = true
+                    )
+                }
+                _siteDataStoreEntries.value = merged.values.sortedByDescending { it.displayBytes }
+                _siteDataStoreLoading.value = false
+            }
+        }
+    }
+
+    fun deleteSingleSiteData(entry: SiteDataStoreEntry) {
+        webViewManager.deleteSiteData(entry.host, entry.origin) {
+            viewModelScope.launch {
+                repo.deleteSiteDataUsage(entry.host)
+                refreshSiteDataStore()
+                showMessage("Deleted stored data for ${entry.host}")
+            }
+        }
+    }
+
+    fun deleteAllSiteDataStore() {
+        webViewManager.clearAllBrowsingData {
+            viewModelScope.launch {
+                repo.clearDataUsage()
+                withContext(Dispatchers.IO) { runCatching { FaviconCache.clear(app) } }
+                refreshSiteDataStore()
+                showMessage("Deleted all stored site data and cookies.")
             }
         }
     }
@@ -1453,21 +2168,253 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             webViewManager.clearAllBrowsingData()
             repo.clearHistory()
             repo.clearSitePermissions()
+            repo.clearDataUsage()
+            siteSettingsStore.clearAllPerSiteDecisions()
+            incognitoSessionPermDecisions.clear()
             showMessage("Cleared cookies, cache, storage, history, and site permissions.")
         }
     }
 
+    fun saveAndTestDns(mode: DnsMode, customUrl: String) {
+        viewModelScope.launch {
+            repo.updateSettings {
+                it.copy(
+                    dnsMode = mode,
+                    customDohUrl = if (customUrl.isNotBlank()) customUrl.trim() else it.customDohUrl
+                )
+            }
+            val updated = settings.value.copy(
+                dnsMode = mode,
+                customDohUrl = if (customUrl.isNotBlank()) customUrl.trim() else settings.value.customDohUrl
+            )
+            if (mode == DnsMode.OFF) {
+                dnsTestJob?.cancel()
+                _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+            } else {
+                runDnsConnectionTest(updated)
+            }
+        }
+    }
+
+    private fun runDnsConnectionTest(cfg: NovaSettings) {
+        val targetUrl = when (cfg.dnsMode) {
+            DnsMode.AUTOMATIC -> DnsMode.AUTOMATIC.defaultUrl
+            DnsMode.CUSTOM -> cfg.customDohUrl.trim()
+            DnsMode.OFF -> {
+                _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+                return
+            }
+        }
+        dnsTestJob?.cancel()
+        _dnsHealth.value = ConnectionHealth(HealthStatus.TESTING, "Testing DoH…")
+        dnsTestJob = viewModelScope.launch {
+            val res = proxyManager.localProxyServer.testDohConnection(targetUrl)
+            _dnsHealth.value = res.fold(
+                onSuccess = { ConnectionHealth(HealthStatus.CONNECTED, it) },
+                onFailure = { ConnectionHealth(HealthStatus.FAILED, it.message ?: "DoH connection failed") }
+            )
+        }
+    }
+
+    fun saveAndTestProxy(
+        protocol: ProxyProtocol,
+        host: String,
+        port: Int,
+        username: String,
+        password: String
+    ) {
+        val cleanPort = port.coerceIn(1, 65535)
+        viewModelScope.launch {
+            repo.updateSettings {
+                it.copy(
+                    proxyProtocol = protocol,
+                    proxyHost = host.trim(),
+                    proxyPort = cleanPort,
+                    proxyUsername = username,
+                    proxyPassword = password
+                )
+            }
+            val updated = settings.value.copy(
+                proxyProtocol = protocol,
+                proxyHost = host.trim(),
+                proxyPort = cleanPort,
+                proxyUsername = username,
+                proxyPassword = password
+            )
+            if (protocol == ProxyProtocol.OFF) {
+                proxyTestJob?.cancel()
+                _proxyTesting.value = false
+                _proxyTestResult.value = null
+                _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+            } else {
+                runProxyConnectionTest(updated)
+            }
+        }
+    }
+
     fun testProxy() {
-        val cfg = settings.value
+        runProxyConnectionTest(settings.value)
+    }
+
+    private fun runProxyConnectionTest(cfg: NovaSettings) {
+        if (cfg.proxyProtocol == ProxyProtocol.OFF) {
+            _proxyTesting.value = false
+            _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+            _proxyTestResult.value = null
+            return
+        }
+        proxyTestJob?.cancel()
         _proxyTesting.value = true
         _proxyTestResult.value = null
-        viewModelScope.launch {
+        _proxyHealth.value = ConnectionHealth(HealthStatus.TESTING, "Testing proxy…")
+        proxyTestJob = viewModelScope.launch {
             val result = proxyManager.localProxyServer.testProxyConnection(cfg)
             _proxyTesting.value = false
-            _proxyTestResult.value = result.fold(
-                onSuccess = { "OK: $it" },
-                onFailure = { "FAIL (fail-closed, no direct fallback): ${it.message}" }
-            )
+            result.onSuccess { msg ->
+                _proxyHealth.value = ConnectionHealth(HealthStatus.CONNECTED, msg)
+                _proxyTestResult.value = "OK: $msg"
+            }.onFailure { err ->
+                val reason = err.message ?: "Connection failed"
+                _proxyHealth.value = ConnectionHealth(HealthStatus.FAILED, reason)
+                _proxyTestResult.value = "FAIL (fail-closed, no direct fallback): $reason"
+            }
+        }
+    }
+
+    suspend fun discoverAndAddRssFeed(name: String, rawUrl: String): Result<FeedDiscoveryResult> {
+        val result = HomeContentClient.discoverAndTestFeed(rawUrl, name)
+        result.onSuccess { discovered ->
+            val insertedId = repo.addRssFeed(discovered.name, discovered.url)
+            _rssStatuses.update { it + (insertedId to RssConnectionState.Connected) }
+            if (discovered.articles.isNotEmpty()) {
+                _rssArticles.update { existing ->
+                    (discovered.articles.take(6) + existing).distinctBy { "${it.source}-${it.link}" }.take(30)
+                }
+            }
+            refreshHomeContent()
+            showMessage("Connected to ${discovered.name}")
+        }
+        return result
+    }
+
+    fun testRssFeed(feed: RssFeedEntity) {
+        _rssStatuses.update { it + (feed.id to RssConnectionState.Connecting) }
+        viewModelScope.launch {
+            val res = HomeContentClient.testSingleFeed(feed)
+            res.onSuccess { items ->
+                _rssStatuses.update { it + (feed.id to RssConnectionState.Connected) }
+                if (items.isNotEmpty()) {
+                    _rssArticles.update { existing ->
+                        (items.take(6) + existing.filterNot { it.source == feed.name })
+                            .distinctBy { "${it.source}-${it.link}" }
+                            .take(30)
+                    }
+                }
+            }.onFailure { err ->
+                _rssStatuses.update {
+                    it + (feed.id to RssConnectionState.Failed(err.message ?: "Connection failed"))
+                }
+            }
+        }
+    }
+
+    fun updateHomeWidgets(widgets: List<HomeWidgetType>) {
+        val serialized = if (widgets.isEmpty()) "NONE" else widgets.joinToString(",") { it.name }
+        viewModelScope.launch {
+            repo.updateSettings { cur ->
+                cur.copy(
+                    homeWidgetsOrder = serialized,
+                    weatherEnabled = if (HomeWidgetType.WEATHER in widgets) true else cur.weatherEnabled,
+                    rssEnabled = if (HomeWidgetType.RSS in widgets) true else cur.rssEnabled
+                )
+            }
+            refreshHomeContent()
+            refreshWidgets()
+        }
+    }
+
+    fun updateHomeNotes(text: String) {
+        viewModelScope.launch {
+            repo.updateSettings { it.copy(homeNotesText = text) }
+        }
+    }
+
+    fun updateBlockerSettings(
+        masterEnabled: Boolean? = null,
+        blockAds: Boolean? = null,
+        blockTrackers: Boolean? = null,
+        level: BlockerLevel? = null,
+        customBlockHosts: String? = null,
+        customAllowHosts: String? = null
+    ) {
+        viewModelScope.launch {
+            repo.updateSettings { cur ->
+                cur.copy(
+                    adBlockEnabled = masterEnabled ?: cur.adBlockEnabled,
+                    blockAdsEnabled = blockAds ?: cur.blockAdsEnabled,
+                    blockTrackersEnabled = blockTrackers ?: cur.blockTrackersEnabled,
+                    blockerLevel = level ?: cur.blockerLevel,
+                    customBlockHosts = customBlockHosts ?: cur.customBlockHosts,
+                    customAllowHosts = customAllowHosts ?: cur.customAllowHosts
+                )
+            }
+        }
+    }
+
+    fun updateWidgetConfig(
+        stocksApiKey: String? = null,
+        indianStockSymbols: String? = null,
+        usStockSymbols: String? = null,
+        trainApiKey: String? = null,
+        trainNumberInput: String? = null,
+        worldClockZones: String? = null
+    ) {
+        viewModelScope.launch {
+            repo.updateSettings { cur ->
+                cur.copy(
+                    stocksApiKey = stocksApiKey ?: cur.stocksApiKey,
+                    indianStockSymbols = indianStockSymbols ?: cur.indianStockSymbols,
+                    usStockSymbols = usStockSymbols ?: cur.usStockSymbols,
+                    trainApiKey = trainApiKey ?: cur.trainApiKey,
+                    trainNumberInput = trainNumberInput ?: cur.trainNumberInput,
+                    worldClockZones = worldClockZones ?: cur.worldClockZones
+                )
+            }
+            refreshWidgets()
+        }
+    }
+
+    fun refreshWidgets() {
+        viewModelScope.launch {
+            val s = repo.settings.first()
+            val enabled = s.homeWidgets()
+            if (HomeWidgetType.FLIGHT_RADAR_INDIA in enabled) {
+                _flightRadarState.update { it.copy(isLoading = true, error = null) }
+                _flightRadarState.value = WidgetsDataClient.fetchIndiaFlightRadar()
+            }
+            if (HomeWidgetType.STOCKS_INDIA in enabled) {
+                _indiaStocksState.update { it.copy(isLoading = true, error = null) }
+                _indiaStocksState.value = WidgetsDataClient.fetchStocksAlphaVantage(
+                    apiKey = s.stocksApiKey,
+                    symbolsRaw = s.indianStockSymbols,
+                    defaultCurrency = "₹"
+                )
+            }
+            if (HomeWidgetType.STOCKS_US in enabled) {
+                _usStocksState.update { it.copy(isLoading = true, error = null) }
+                _usStocksState.value = WidgetsDataClient.fetchStocksAlphaVantage(
+                    apiKey = s.stocksApiKey,
+                    symbolsRaw = s.usStockSymbols,
+                    defaultCurrency = "$"
+                )
+            }
+            if (HomeWidgetType.TRAIN_STATUS_INDIA in enabled) {
+                _trainStatusState.update { it.copy(isLoading = true, error = null) }
+                _trainStatusState.value = WidgetsDataClient.fetchIndiaTrainStatus(
+                    apiKey = s.trainApiKey,
+                    trainNoRaw = s.trainNumberInput
+                )
+            }
         }
     }
 
@@ -1481,7 +2428,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (s.rssEnabled) {
                 _rssLoading.value = true
                 val feeds = repo.rssFeeds.first()
-                _rssArticles.value = HomeContentClient.fetchRssFeeds(feeds)
+                _rssStatuses.update { prev ->
+                    val next = prev.toMutableMap()
+                    feeds.filter { it.enabled }.forEach { f -> next[f.id] = RssConnectionState.Connecting }
+                    next
+                }
+                val (articles, statuses) = HomeContentClient.fetchRssFeedsWithStatus(feeds)
+                _rssArticles.value = articles
+                _rssStatuses.value = statuses
                 _rssLoading.value = false
             }
         }
@@ -1907,9 +2861,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         MediaPlaybackService.stop(app)
         webViewManager.clearAllBrowsingData()
         webViewManager.destroyAll()
-        val fresh = BrowserTab()
-        _tabs.value = listOf(fresh)
-        _activeTabId.value = fresh.id
+        _tabs.value = emptyList()
+        _activeTabId.value = ""
         _currentScreen.value = BrowserScreen.BROWSER
         _detectedMedia.value = emptyList()
         _passwordsUnlocked.value = false
@@ -1919,6 +2872,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repo.panicClearBrowsingData()
             showMessage("Panic wipe complete. Bookmarks, passwords, and vault were kept safe.")
+        }
+    }
+
+    /**
+     * Exit dialog "Clear all data":
+     * Clears history, all tabs, cookies, site data, permissions, data usage, cached images and files.
+     * STRICTLY KEEPS bookmarks, saved passwords, media vault, and settings.
+     */
+    fun clearAllDataForExit(onDone: () -> Unit) {
+        stopAutoScroll()
+        setElementPickerMode(false)
+        MediaPlaybackService.stop(app)
+        webViewManager.clearAllBrowsingData()
+        webViewManager.destroyAll()
+        _tabs.value = emptyList()
+        _activeTabId.value = ""
+        _detectedMedia.value = emptyList()
+        allowedHttpHostsOnce.clear()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { FaviconCache.clear(app) }
+                runCatching {
+                    app.cacheDir.listFiles()?.forEach { child ->
+                        if (child.name != "nova_dev_logs") {
+                            child.deleteRecursively()
+                        }
+                    }
+                }
+                repo.panicClearBrowsingData()
+                siteSettingsStore.clearAllPerSiteDecisions()
+                incognitoSessionPermDecisions.clear()
+            }
+            onDone()
         }
     }
 
@@ -1976,6 +2962,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        dnsTestJob?.cancel()
+        proxyTestJob?.cancel()
         tts?.shutdown()
         stopAutoScroll()
         MediaPlaybackService.stop(app)

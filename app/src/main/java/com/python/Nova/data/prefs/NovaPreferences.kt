@@ -11,7 +11,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.python.Nova.model.AddressBarPosition
 import com.python.Nova.model.AppLanguage
+import com.python.Nova.model.BlockerLevel
+import com.python.Nova.model.DEFAULT_HOME_WIDGETS
 import com.python.Nova.model.DEFAULT_TOOLBAR_BUTTONS
 import com.python.Nova.model.DnsMode
 import com.python.Nova.model.GestureShortcutAction
@@ -90,12 +93,42 @@ class NovaPreferences(private val context: Context) {
         val PREFERRED_TRANSLATE_TARGET = stringPreferencesKey("preferred_translate_target")
         val DEV_LOGS_ENABLED = booleanPreferencesKey("dev_logs_enabled")
         val ONE_HANDED_MODE = booleanPreferencesKey("one_handed_mode")
+        val HOME_WIDGETS_ORDER = stringPreferencesKey("home_widgets_order")
+        val HOME_NOTES_TEXT = stringPreferencesKey("home_notes_text")
         val MIGRATED_WEATHER_NEW_DELHI = booleanPreferencesKey("migrated_weather_new_delhi_v1")
         val MIGRATED_SEARCH_GOOGLE = booleanPreferencesKey("migrated_search_google_v1")
+        val MIGRATED_PARALLEL_DOWNLOADS_1 = booleanPreferencesKey("migrated_parallel_downloads_1_v1")
+        val BLOCK_ADS_ENABLED = booleanPreferencesKey("block_ads_enabled")
+        val BLOCK_TRACKERS_ENABLED = booleanPreferencesKey("block_trackers_enabled")
+        val BLOCKER_LEVEL = stringPreferencesKey("blocker_level")
+        val CUSTOM_BLOCK_HOSTS = stringPreferencesKey("custom_block_hosts")
+        val CUSTOM_ALLOW_HOSTS = stringPreferencesKey("custom_allow_hosts")
+        val TOTAL_BLOCKED_TRACKERS = longPreferencesKey("total_blocked_trackers")
+        val STOCKS_API_KEY = stringPreferencesKey("stocks_api_key_enc")
+        val INDIAN_STOCK_SYMBOLS = stringPreferencesKey("indian_stock_symbols")
+        val US_STOCK_SYMBOLS = stringPreferencesKey("us_stock_symbols")
+        val TRAIN_API_KEY = stringPreferencesKey("train_api_key_enc")
+        val TRAIN_NUMBER_INPUT = stringPreferencesKey("train_number_input")
+        val WORLD_CLOCK_ZONES = stringPreferencesKey("world_clock_zones")
+        val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
+        val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val NOTIFY_DOWNLOAD_PROGRESS = booleanPreferencesKey("notify_download_progress")
+        val NOTIFY_DOWNLOAD_COMPLETE = booleanPreferencesKey("notify_download_complete")
+        val NOTIFY_OTHER_ALERTS = booleanPreferencesKey("notify_other_alerts")
+        val ADDRESS_BAR_POSITION = stringPreferencesKey("address_bar_position")
     }
 
     private fun readSettings(p: Preferences): NovaSettings {
         val defaultToolbar = DEFAULT_TOOLBAR_BUTTONS.joinToString(",") { it.name }
+        val defaultWidgets = DEFAULT_HOME_WIDGETS.joinToString(",") { it.name }
+        val migratedParallel = p[Keys.MIGRATED_PARALLEL_DOWNLOADS_1] ?: false
+        val savedParallel = p[Keys.MAX_PARALLEL_DOWNLOADS]
+        val resolvedParallel = when {
+            savedParallel == null -> 1
+            !migratedParallel && savedParallel == 4 -> 1
+            else -> savedParallel.coerceIn(1, 6)
+        }
         val migratedSearch = p[Keys.MIGRATED_SEARCH_GOOGLE] ?: false
         val savedEngineName = p[Keys.SEARCH_ENGINE]
         val resolvedEngine = when {
@@ -136,7 +169,13 @@ class NovaPreferences(private val context: Context) {
             searchEngine = resolvedEngine,
             globalUserAgentId = p[Keys.GLOBAL_UA_ID] ?: UserAgentPreset.ANDROID_DEFAULT.id,
             adBlockEnabled = p[Keys.AD_BLOCK_ENABLED] ?: true,
+            blockAdsEnabled = p[Keys.BLOCK_ADS_ENABLED] ?: true,
+            blockTrackersEnabled = p[Keys.BLOCK_TRACKERS_ENABLED] ?: true,
+            blockerLevel = runCatching { BlockerLevel.valueOf(p[Keys.BLOCKER_LEVEL] ?: BlockerLevel.BASIC.name) }.getOrDefault(BlockerLevel.BASIC),
+            customBlockHosts = p[Keys.CUSTOM_BLOCK_HOSTS] ?: "",
+            customAllowHosts = p[Keys.CUSTOM_ALLOW_HOSTS] ?: "",
             totalBlockedAds = p[Keys.TOTAL_BLOCKED_ADS] ?: 0L,
+            totalBlockedTrackers = p[Keys.TOTAL_BLOCKED_TRACKERS] ?: 0L,
             dataSaverBlockImages = p[Keys.DATA_SAVER_IMAGES] ?: false,
             dataSaverStopAutoplay = p[Keys.DATA_SAVER_AUTOPLAY] ?: false,
             blockPopups = p[Keys.BLOCK_POPUPS] ?: true,
@@ -171,7 +210,7 @@ class NovaPreferences(private val context: Context) {
             gestureLongPressAction = runCatching { GestureShortcutAction.valueOf(p[Keys.GESTURE_LONG_PRESS_ACTION] ?: GestureShortcutAction.OPEN_TABS.name) }.getOrDefault(GestureShortcutAction.OPEN_TABS),
             autoScrollSpeed = (p[Keys.AUTO_SCROLL_SPEED] ?: 1.5f).coerceIn(0.5f, 8.0f),
             downloadsWifiOnly = p[Keys.DOWNLOADS_WIFI_ONLY] ?: false,
-            maxParallelDownloads = (p[Keys.MAX_PARALLEL_DOWNLOADS] ?: 4).coerceIn(1, 6),
+            maxParallelDownloads = resolvedParallel,
             backgroundAudioEnabled = p[Keys.BACKGROUND_AUDIO_ENABLED] ?: true,
             defaultVideoSpeed = (p[Keys.DEFAULT_VIDEO_SPEED] ?: 1.0f).coerceIn(0.5f, 3.0f),
             customToolbarButtons = p[Keys.CUSTOM_TOOLBAR_BUTTONS] ?: defaultToolbar,
@@ -181,7 +220,24 @@ class NovaPreferences(private val context: Context) {
             passwordManagerBiometric = p[Keys.PASSWORD_MANAGER_BIOMETRIC] ?: true,
             preferredTranslateTarget = p[Keys.PREFERRED_TRANSLATE_TARGET] ?: "hi",
             devLogsEnabled = p[Keys.DEV_LOGS_ENABLED] ?: false,
-            oneHandedMode = p[Keys.ONE_HANDED_MODE] ?: false
+            oneHandedMode = p[Keys.ONE_HANDED_MODE] ?: false,
+            homeWidgetsOrder = p[Keys.HOME_WIDGETS_ORDER] ?: defaultWidgets,
+            homeNotesText = p[Keys.HOME_NOTES_TEXT] ?: "",
+            stocksApiKey = CryptoHelper.decryptSecret(p[Keys.STOCKS_API_KEY] ?: ""),
+            indianStockSymbols = p[Keys.INDIAN_STOCK_SYMBOLS] ?: "RELIANCE.BSE,TCS.BSE,INFY.BSE",
+            usStockSymbols = p[Keys.US_STOCK_SYMBOLS] ?: "AAPL,GOOGL,MSFT",
+            trainApiKey = CryptoHelper.decryptSecret(p[Keys.TRAIN_API_KEY] ?: ""),
+            trainNumberInput = p[Keys.TRAIN_NUMBER_INPUT] ?: "",
+            worldClockZones = p[Keys.WORLD_CLOCK_ZONES] ?: "Asia/Kolkata,America/New_York,Europe/London,Asia/Tokyo",
+            downloadFolderUri = p[Keys.DOWNLOAD_FOLDER_URI] ?: "",
+            downloadFolderLabel = p[Keys.DOWNLOAD_FOLDER_LABEL] ?: "",
+            notificationsEnabled = p[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            notifyDownloadProgress = p[Keys.NOTIFY_DOWNLOAD_PROGRESS] ?: true,
+            notifyDownloadComplete = p[Keys.NOTIFY_DOWNLOAD_COMPLETE] ?: true,
+            notifyOtherAlerts = p[Keys.NOTIFY_OTHER_ALERTS] ?: true,
+            addressBarPosition = runCatching {
+                AddressBarPosition.valueOf(p[Keys.ADDRESS_BAR_POSITION] ?: AddressBarPosition.TOP.name)
+            }.getOrDefault(AddressBarPosition.TOP)
         )
     }
 
@@ -209,6 +265,13 @@ class NovaPreferences(private val context: Context) {
                 }
                 p[Keys.MIGRATED_WEATHER_NEW_DELHI] = true
             }
+            if (p[Keys.MIGRATED_PARALLEL_DOWNLOADS_1] != true) {
+                val savedParallel = p[Keys.MAX_PARALLEL_DOWNLOADS]
+                if (savedParallel == null || savedParallel == 4) {
+                    p[Keys.MAX_PARALLEL_DOWNLOADS] = 1
+                }
+                p[Keys.MIGRATED_PARALLEL_DOWNLOADS_1] = true
+            }
         }
     }
 
@@ -226,6 +289,9 @@ class NovaPreferences(private val context: Context) {
             ) {
                 p[Keys.MIGRATED_WEATHER_NEW_DELHI] = true
             }
+            if (next.maxParallelDownloads != current.maxParallelDownloads || p[Keys.MAX_PARALLEL_DOWNLOADS] == null) {
+                p[Keys.MIGRATED_PARALLEL_DOWNLOADS_1] = true
+            }
             p[Keys.THEME_MODE] = next.themeMode.name
             p[Keys.SCHEDULED_DARK] = next.scheduledDarkEnabled
             p[Keys.DARK_START_HOUR] = next.scheduledDarkStartHour
@@ -238,7 +304,13 @@ class NovaPreferences(private val context: Context) {
             p[Keys.SEARCH_ENGINE] = next.searchEngine.name
             p[Keys.GLOBAL_UA_ID] = next.globalUserAgentId
             p[Keys.AD_BLOCK_ENABLED] = next.adBlockEnabled
+            p[Keys.BLOCK_ADS_ENABLED] = next.blockAdsEnabled
+            p[Keys.BLOCK_TRACKERS_ENABLED] = next.blockTrackersEnabled
+            p[Keys.BLOCKER_LEVEL] = next.blockerLevel.name
+            p[Keys.CUSTOM_BLOCK_HOSTS] = next.customBlockHosts
+            p[Keys.CUSTOM_ALLOW_HOSTS] = next.customAllowHosts
             p[Keys.TOTAL_BLOCKED_ADS] = next.totalBlockedAds
+            p[Keys.TOTAL_BLOCKED_TRACKERS] = next.totalBlockedTrackers
             p[Keys.DATA_SAVER_IMAGES] = next.dataSaverBlockImages
             p[Keys.DATA_SAVER_AUTOPLAY] = next.dataSaverStopAutoplay
             p[Keys.BLOCK_POPUPS] = next.blockPopups
@@ -284,6 +356,21 @@ class NovaPreferences(private val context: Context) {
             p[Keys.PREFERRED_TRANSLATE_TARGET] = next.preferredTranslateTarget
             p[Keys.DEV_LOGS_ENABLED] = next.devLogsEnabled
             p[Keys.ONE_HANDED_MODE] = next.oneHandedMode
+            p[Keys.HOME_WIDGETS_ORDER] = next.homeWidgetsOrder
+            p[Keys.HOME_NOTES_TEXT] = next.homeNotesText
+            p[Keys.STOCKS_API_KEY] = CryptoHelper.encryptSecret(next.stocksApiKey)
+            p[Keys.INDIAN_STOCK_SYMBOLS] = next.indianStockSymbols
+            p[Keys.US_STOCK_SYMBOLS] = next.usStockSymbols
+            p[Keys.TRAIN_API_KEY] = CryptoHelper.encryptSecret(next.trainApiKey)
+            p[Keys.TRAIN_NUMBER_INPUT] = next.trainNumberInput
+            p[Keys.WORLD_CLOCK_ZONES] = next.worldClockZones
+            p[Keys.DOWNLOAD_FOLDER_URI] = next.downloadFolderUri
+            p[Keys.DOWNLOAD_FOLDER_LABEL] = next.downloadFolderLabel
+            p[Keys.NOTIFICATIONS_ENABLED] = next.notificationsEnabled
+            p[Keys.NOTIFY_DOWNLOAD_PROGRESS] = next.notifyDownloadProgress
+            p[Keys.NOTIFY_DOWNLOAD_COMPLETE] = next.notifyDownloadComplete
+            p[Keys.NOTIFY_OTHER_ALERTS] = next.notifyOtherAlerts
+            p[Keys.ADDRESS_BAR_POSITION] = next.addressBarPosition.name
         }
     }
 
@@ -291,6 +378,13 @@ class NovaPreferences(private val context: Context) {
         context.novaDataStore.edit { p ->
             val current = p[Keys.TOTAL_BLOCKED_ADS] ?: 0L
             p[Keys.TOTAL_BLOCKED_ADS] = current + delta
+        }
+    }
+
+    suspend fun incrementBlockedTrackers(delta: Long = 1L) {
+        context.novaDataStore.edit { p ->
+            val current = p[Keys.TOTAL_BLOCKED_TRACKERS] ?: 0L
+            p[Keys.TOTAL_BLOCKED_TRACKERS] = current + delta
         }
     }
 }
