@@ -261,7 +261,7 @@ object WidgetsDataClient {
         urlString: String,
         headers: Map<String, String> = emptyMap()
     ): Result<String> = runCatching {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+        val conn = LocalProxyServer.openConnection(URL(urlString)).apply {
             connectTimeout = 9000
             readTimeout = 9000
             instanceFollowRedirects = true

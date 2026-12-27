@@ -252,6 +252,7 @@ private fun permLabel(v: Boolean?): String = when (v) {
 @Composable
 fun AboutScreen(
     onOpenDeveloperLogs: () -> Unit = {},
+    onRequestInstallPermission: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val aboutContext = LocalContext.current
@@ -414,9 +415,14 @@ fun AboutScreen(
                                             UpdateChecker.downloadAndVerifyApk(context, rel) { p ->
                                                 progress = p
                                             }.onSuccess { apk ->
-                                                statusText = "Signature verified. Launching installer…"
-                                                UpdateChecker.installVerifiedApk(context, apk)
-                                                    .onFailure { err -> statusText = err.message ?: "Installer could not start." }
+                                                if (!UpdateChecker.hasInstallPermission(context)) {
+                                                    statusText = "Allow installs from Nova Browser in Settings, then tap Install again."
+                                                    onRequestInstallPermission()
+                                                } else {
+                                                    statusText = "Signature verified. Launching installer…"
+                                                    UpdateChecker.installVerifiedApk(context, apk)
+                                                        .onFailure { err -> statusText = err.message ?: "Installer could not start." }
+                                                }
                                             }.onFailure { err ->
                                                 statusText = err.message ?: "Update verification failed."
                                             }

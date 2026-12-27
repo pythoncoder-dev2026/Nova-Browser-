@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
@@ -87,7 +88,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -105,12 +109,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,14 +177,36 @@ fun NovaTopBar(
     onHomeClick: () -> Unit = {},
     onReloadOrStopClick: () -> Unit = {},
     onExitClick: () -> Unit = {},
-    addressFocusRequester: FocusRequester? = null
+    addressFocusRequester: FocusRequester? = null,
+    clearFocusSignal: Int = 0,
+    onAddressFocusChanged: (Boolean) -> Unit = {}
 ) {
     val isHome = activeTab.url == NOVA_HOME_URL
     var isFocused by remember { mutableStateOf(false) }
-    var textValue by remember(activeTab.id, activeTab.url, isFocused) {
-        mutableStateOf(if (isFocused) (if (isHome) "" else activeTab.url) else (if (isHome) "" else UrlUtils.displayHost(activeTab.url)))
+    var textFieldValue by remember {
+        val initial = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    LaunchedEffect(activeTab.id, activeTab.url) {
+        if (!isFocused) {
+            val display = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+            textFieldValue = TextFieldValue(display, TextRange(display.length))
+        }
     }
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+    val dismissInput: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+    LaunchedEffect(clearFocusSignal) {
+        if (clearFocusSignal > 0 && isFocused) {
+            dismissInput()
+        }
+    }
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     Column(
@@ -194,7 +224,10 @@ fun NovaTopBar(
         ) {
             // 3-dot menu button on the LEFT as requested
             IconButton(
-                onClick = onMenuClick,
+                onClick = {
+                    dismissInput()
+                    onMenuClick()
+                },
                 modifier = Modifier.testTag("menu_button")
             ) {
                 Icon(
@@ -265,7 +298,7 @@ fun NovaTopBar(
 
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         val strings = LocalNovaStrings.current
-                        if (textValue.isEmpty() && !isFocused) {
+                        if (textFieldValue.text.isEmpty() && !isFocused) {
                             Text(
                                 text = if (activeTab.isIncognito) strings.searchPrivately else strings.searchOrEnterUrl,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -274,11 +307,18 @@ fun NovaTopBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        val submitCurrent: () -> Unit = {
+                            val submitted = textFieldValue.text
+                            dismissInput()
+                            if (submitted.isNotBlank()) {
+                                onAddressSubmit(submitted)
+                            }
+                        }
                         BasicTextField(
-                            value = textValue,
-                            onValueChange = {
-                                textValue = it
-                                onQueryChanged(it)
+                            value = textFieldValue,
+                            onValueChange = { updated ->
+                                textFieldValue = updated
+                                onQueryChanged(updated.text)
                             },
                             singleLine = true,
                             textStyle = TextStyle(
@@ -288,26 +328,30 @@ fun NovaTopBar(
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Text,
-                                imeAction = ImeAction.Go
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go,
+                                autoCorrectEnabled = false
                             ),
                             keyboardActions = KeyboardActions(
-                                onGo = {
-                                    if (textValue.isNotBlank()) {
-                                        onAddressSubmit(textValue)
-                                    }
-                                    focusManager.clearFocus()
-                                }
+                                onGo = { submitCurrent() },
+                                onSearch = { submitCurrent() },
+                                onDone = { submitCurrent() },
+                                onSend = { submitCurrent() }
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .let { if (addressFocusRequester != null) it.focusRequester(addressFocusRequester) else it }
                                 .onFocusChanged { fs ->
+                                    val changed = fs.isFocused != isFocused
                                     isFocused = fs.isFocused
+                                    if (changed) onAddressFocusChanged(fs.isFocused)
                                     if (fs.isFocused) {
-                                        textValue = if (isHome) "" else activeTab.url
+                                        val raw = if (isHome) "" else activeTab.url
+                                        textFieldValue = TextFieldValue(raw, TextRange(0, raw.length))
+                                        keyboardController?.show()
                                     } else {
-                                        textValue = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+                                        val display = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+                                        textFieldValue = TextFieldValue(display, TextRange(display.length))
                                         onQueryChanged("")
                                     }
                                 }
@@ -315,9 +359,9 @@ fun NovaTopBar(
                         )
                     }
 
-                    if (isFocused && textValue.isNotEmpty()) {
+                    if (isFocused && textFieldValue.text.isNotEmpty()) {
                         IconButton(onClick = {
-                            textValue = ""
+                            textFieldValue = TextFieldValue("")
                             onQueryChanged("")
                         }) {
                             Icon(
@@ -328,7 +372,10 @@ fun NovaTopBar(
                             )
                         }
                     } else if (isHome) {
-                        IconButton(onClick = onVoiceSearchClick) {
+                        IconButton(onClick = {
+                            dismissInput()
+                            onVoiceSearchClick()
+                        }) {
                             Icon(
                                 imageVector = Icons.Outlined.Mic,
                                 contentDescription = "Voice search",
@@ -336,7 +383,10 @@ fun NovaTopBar(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = onQrScanClick) {
+                        IconButton(onClick = {
+                            dismissInput()
+                            onQrScanClick()
+                        }) {
                             Icon(
                                 imageVector = Icons.Outlined.QrCodeScanner,
                                 contentDescription = "Scan QR code",
@@ -398,6 +448,8 @@ fun NovaTopBar(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState())
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .padding(vertical = 4.dp)
             ) {
@@ -406,8 +458,8 @@ fun NovaTopBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
+                                dismissInput()
                                 onAddressSubmit(item)
-                                focusManager.clearFocus()
                             }
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -698,15 +750,37 @@ fun NovaOneHandedBottomBar(
     onSwipeTab: (Int) -> Unit,
     onVoiceSearchClick: () -> Unit,
     onQrScanClick: () -> Unit,
-    addressFocusRequester: FocusRequester? = null
+    addressFocusRequester: FocusRequester? = null,
+    clearFocusSignal: Int = 0,
+    onAddressFocusChanged: (Boolean) -> Unit = {}
 ) {
     val strings = LocalNovaStrings.current
     val isHome = activeTab.url == NOVA_HOME_URL
     var isFocused by remember { mutableStateOf(false) }
-    var textValue by remember(activeTab.id, activeTab.url, isFocused) {
-        mutableStateOf(if (isFocused) (if (isHome) "" else activeTab.url) else (if (isHome) "" else UrlUtils.displayHost(activeTab.url)))
+    var textFieldValue by remember {
+        val initial = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    LaunchedEffect(activeTab.id, activeTab.url) {
+        if (!isFocused) {
+            val display = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+            textFieldValue = TextFieldValue(display, TextRange(display.length))
+        }
     }
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+    val dismissInput: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+    LaunchedEffect(clearFocusSignal) {
+        if (clearFocusSignal > 0 && isFocused) {
+            dismissInput()
+        }
+    }
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     val canGoBack = activeTab.canGoBack || !isHome
@@ -730,7 +804,7 @@ fun NovaOneHandedBottomBar(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
+                        .heightIn(max = 180.dp)
                         .verticalScroll(rememberScrollState())
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .padding(vertical = 4.dp)
@@ -740,8 +814,8 @@ fun NovaOneHandedBottomBar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    dismissInput()
                                     onAddressSubmit(item)
-                                    focusManager.clearFocus()
                                 }
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -844,7 +918,7 @@ fun NovaOneHandedBottomBar(
                         Spacer(Modifier.width(6.dp))
 
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (textValue.isEmpty() && !isFocused) {
+                            if (textFieldValue.text.isEmpty() && !isFocused) {
                                 Text(
                                     text = if (activeTab.isIncognito) strings.searchPrivately else strings.searchOrEnterUrl,
                                     style = MaterialTheme.typography.bodySmall,
@@ -853,11 +927,18 @@ fun NovaOneHandedBottomBar(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            val submitCurrent: () -> Unit = {
+                                val submitted = textFieldValue.text
+                                dismissInput()
+                                if (submitted.isNotBlank()) {
+                                    onAddressSubmit(submitted)
+                                }
+                            }
                             BasicTextField(
-                                value = textValue,
-                                onValueChange = {
-                                    textValue = it
-                                    onQueryChanged(it)
+                                value = textFieldValue,
+                                onValueChange = { updated ->
+                                    textFieldValue = updated
+                                    onQueryChanged(updated.text)
                                 },
                                 singleLine = true,
                                 textStyle = TextStyle(
@@ -867,26 +948,30 @@ fun NovaOneHandedBottomBar(
                                 ),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Text,
-                                    imeAction = ImeAction.Go
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Go,
+                                    autoCorrectEnabled = false
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onGo = {
-                                        if (textValue.isNotBlank()) {
-                                            onAddressSubmit(textValue)
-                                        }
-                                        focusManager.clearFocus()
-                                    }
+                                    onGo = { submitCurrent() },
+                                    onSearch = { submitCurrent() },
+                                    onDone = { submitCurrent() },
+                                    onSend = { submitCurrent() }
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .let { if (addressFocusRequester != null) it.focusRequester(addressFocusRequester) else it }
                                     .onFocusChanged { fs ->
+                                        val changed = fs.isFocused != isFocused
                                         isFocused = fs.isFocused
+                                        if (changed) onAddressFocusChanged(fs.isFocused)
                                         if (fs.isFocused) {
-                                            textValue = if (isHome) "" else activeTab.url
+                                            val raw = if (isHome) "" else activeTab.url
+                                            textFieldValue = TextFieldValue(raw, TextRange(0, raw.length))
+                                            keyboardController?.show()
                                         } else {
-                                            textValue = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+                                            val display = if (isHome) "" else UrlUtils.displayHost(activeTab.url)
+                                            textFieldValue = TextFieldValue(display, TextRange(display.length))
                                             onQueryChanged("")
                                         }
                                     }
@@ -895,9 +980,9 @@ fun NovaOneHandedBottomBar(
                         }
 
                         if (isFocused) {
-                            if (textValue.isNotEmpty()) {
+                            if (textFieldValue.text.isNotEmpty()) {
                                 IconButton(onClick = {
-                                    textValue = ""
+                                    textFieldValue = TextFieldValue("")
                                     onQueryChanged("")
                                 }) {
                                     Icon(
@@ -909,7 +994,10 @@ fun NovaOneHandedBottomBar(
                                 }
                             }
                             IconButton(
-                                onClick = onVoiceSearchClick,
+                                onClick = {
+                                    dismissInput()
+                                    onVoiceSearchClick()
+                                },
                                 modifier = Modifier.testTag("onehand_mic_button")
                             ) {
                                 Icon(
@@ -920,7 +1008,10 @@ fun NovaOneHandedBottomBar(
                                 )
                             }
                             IconButton(
-                                onClick = onQrScanClick,
+                                onClick = {
+                                    dismissInput()
+                                    onQrScanClick()
+                                },
                                 modifier = Modifier.testTag("onehand_qr_button")
                             ) {
                                 Icon(
@@ -931,7 +1022,10 @@ fun NovaOneHandedBottomBar(
                                 )
                             }
                         } else {
-                            IconButton(onClick = onVoiceSearchClick) {
+                            IconButton(onClick = {
+                                dismissInput()
+                                onVoiceSearchClick()
+                            }) {
                                 Icon(
                                     imageVector = Icons.Outlined.Mic,
                                     contentDescription = "Voice search",
@@ -939,7 +1033,10 @@ fun NovaOneHandedBottomBar(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(onClick = onQrScanClick) {
+                            IconButton(onClick = {
+                                dismissInput()
+                                onQrScanClick()
+                            }) {
                                 Icon(
                                     imageVector = Icons.Outlined.QrCodeScanner,
                                     contentDescription = "Scan QR code",
@@ -987,6 +1084,7 @@ fun NovaDrawerContent(
     onOpenPageTools: () -> Unit,
     onTranslatePage: () -> Unit,
     onOpenFloatingWindow: () -> Unit = {},
+    onOpenTextEditor: () -> Unit = {},
     onPanicClick: () -> Unit,
     onCloseDrawer: () -> Unit
 ) {
@@ -1055,6 +1153,12 @@ fun NovaDrawerContent(
             }
             DrawerEntry(strings.offlinePages, Icons.Outlined.OfflinePin, currentScreen == BrowserScreen.OFFLINE_PAGES) {
                 onCloseDrawer(); onNavigate(BrowserScreen.OFFLINE_PAGES)
+            }
+            DrawerEntry(strings.myWebApps, Icons.Outlined.Widgets, currentScreen == BrowserScreen.MY_WEB_APPS) {
+                onCloseDrawer(); onNavigate(BrowserScreen.MY_WEB_APPS)
+            }
+            DrawerEntry(strings.textEditor, Icons.Outlined.Code, false) {
+                onCloseDrawer(); onOpenTextEditor()
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -1154,7 +1258,13 @@ fun FindInPageBar(
     onNext: () -> Unit,
     onClose: () -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(TextFieldValue("")) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissFind: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
@@ -1169,14 +1279,14 @@ fun FindInPageBar(
             Icon(Icons.Outlined.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
+                if (query.text.isEmpty()) {
                     Text("Find in page", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 BasicTextField(
                     value = query,
-                    onValueChange = {
-                        query = it
-                        onSearch(it)
+                    onValueChange = { updated ->
+                        query = updated
+                        onSearch(updated.text)
                     },
                     singleLine = true,
                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
@@ -1184,6 +1294,13 @@ fun FindInPageBar(
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Search
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            onSearch(query.text)
+                            dismissFind()
+                        },
+                        onDone = { dismissFind() }
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1194,7 +1311,10 @@ fun FindInPageBar(
             IconButton(onClick = onNext) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Next match", modifier = Modifier.size(20.dp))
             }
-            IconButton(onClick = onClose) {
+            IconButton(onClick = {
+                dismissFind()
+                onClose()
+            }) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close find bar", modifier = Modifier.size(20.dp))
             }
         }

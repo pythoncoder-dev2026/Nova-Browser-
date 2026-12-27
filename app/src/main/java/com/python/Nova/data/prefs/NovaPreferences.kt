@@ -22,6 +22,7 @@ import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.ProxyProtocol
 import com.python.Nova.model.SearchEngine
 import com.python.Nova.model.ThemeMode
+import com.python.Nova.model.TorBridgeMode
 import com.python.Nova.model.UserAgentPreset
 import com.python.Nova.security.CryptoHelper
 import kotlinx.coroutines.flow.Flow
@@ -117,6 +118,11 @@ class NovaPreferences(private val context: Context) {
         val NOTIFY_DOWNLOAD_COMPLETE = booleanPreferencesKey("notify_download_complete")
         val NOTIFY_OTHER_ALERTS = booleanPreferencesKey("notify_other_alerts")
         val ADDRESS_BAR_POSITION = stringPreferencesKey("address_bar_position")
+        val TOR_ENABLED = booleanPreferencesKey("tor_enabled")
+        val TOR_AUTO_CONNECT = booleanPreferencesKey("tor_auto_connect")
+        val TOR_BRIDGE_MODE = stringPreferencesKey("tor_bridge_mode")
+        val TOR_CUSTOM_BRIDGES = stringPreferencesKey("tor_custom_bridges")
+        val TOR_EXIT_COUNTRY = stringPreferencesKey("tor_exit_country")
     }
 
     private fun readSettings(p: Preferences): NovaSettings {
@@ -237,7 +243,14 @@ class NovaPreferences(private val context: Context) {
             notifyOtherAlerts = p[Keys.NOTIFY_OTHER_ALERTS] ?: true,
             addressBarPosition = runCatching {
                 AddressBarPosition.valueOf(p[Keys.ADDRESS_BAR_POSITION] ?: AddressBarPosition.TOP.name)
-            }.getOrDefault(AddressBarPosition.TOP)
+            }.getOrDefault(AddressBarPosition.TOP),
+            torEnabled = p[Keys.TOR_ENABLED] ?: false,
+            torAutoConnect = p[Keys.TOR_AUTO_CONNECT] ?: false,
+            torBridgeMode = runCatching {
+                TorBridgeMode.valueOf(p[Keys.TOR_BRIDGE_MODE] ?: TorBridgeMode.NONE.name)
+            }.getOrDefault(TorBridgeMode.NONE),
+            torCustomBridges = p[Keys.TOR_CUSTOM_BRIDGES] ?: "",
+            torExitCountry = p[Keys.TOR_EXIT_COUNTRY] ?: ""
         )
     }
 
@@ -371,6 +384,11 @@ class NovaPreferences(private val context: Context) {
             p[Keys.NOTIFY_DOWNLOAD_COMPLETE] = next.notifyDownloadComplete
             p[Keys.NOTIFY_OTHER_ALERTS] = next.notifyOtherAlerts
             p[Keys.ADDRESS_BAR_POSITION] = next.addressBarPosition.name
+            p[Keys.TOR_ENABLED] = next.torEnabled
+            p[Keys.TOR_AUTO_CONNECT] = next.torAutoConnect
+            p[Keys.TOR_BRIDGE_MODE] = next.torBridgeMode.name
+            p[Keys.TOR_CUSTOM_BRIDGES] = next.torCustomBridges
+            p[Keys.TOR_EXIT_COUNTRY] = next.torExitCountry.trim().lowercase().take(2)
         }
     }
 

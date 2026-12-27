@@ -38,6 +38,7 @@ object FaviconCache {
 
     suspend fun load(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
         val host = hostKey(url) ?: return@withContext null
+        if (host.endsWith(".webapps.invalid") || host == "nova-editor.androidplatform.net") return@withContext null
 
         synchronized(memoryCache) {
             memoryCache.get(host)?.let { return@withContext it }
@@ -89,7 +90,7 @@ object FaviconCache {
     }
 
     private fun fetchBytes(urlString: String): ByteArray? = runCatching {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+        val conn = LocalProxyServer.openConnection(URL(urlString)).apply {
             connectTimeout = 5000
             readTimeout = 5000
             instanceFollowRedirects = true

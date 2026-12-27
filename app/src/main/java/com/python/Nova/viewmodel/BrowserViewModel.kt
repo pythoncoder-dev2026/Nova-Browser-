@@ -50,7 +50,9 @@ import com.python.Nova.download.FastDownloadService
 import com.python.Nova.download.WebpageDownloadState
 import com.python.Nova.download.WebpageDownloader
 import com.python.Nova.download.WebpageFormat
+import com.python.Nova.editor.NovaEditorConstants
 import com.python.Nova.media.MediaPlaybackService
+import org.json.JSONObject
 import com.python.Nova.notification.NovaNotificationHelper
 import com.python.Nova.model.BrowserScreen
 import com.python.Nova.model.BrowserTab
@@ -84,7 +86,11 @@ import com.python.Nova.model.SitePermissionPrompt
 import com.python.Nova.model.SiteRuleValue
 import com.python.Nova.model.SiteSettingsState
 import com.python.Nova.model.SslErrorDialogState
+import androidx.webkit.WebViewFeature
 import com.python.Nova.model.ToolbarAction
+import com.python.Nova.model.TorBridgeMode
+import com.python.Nova.model.TorConnectionPhase
+import com.python.Nova.model.TorStatus
 import com.python.Nova.model.TranslationState
 import com.python.Nova.model.BlockerLevel
 import com.python.Nova.model.FlightRadarState
@@ -97,7 +103,15 @@ import com.python.Nova.network.FaviconCache
 import com.python.Nova.network.HomeContentClient
 import com.python.Nova.network.NovaVpnService
 import com.python.Nova.network.WidgetsDataClient
+import com.python.Nova.permissions.AppPermissionHelper
+import com.python.Nova.model.AppLanguage
+import com.python.Nova.model.AppPermissionItemState
+import com.python.Nova.model.AppPermissionKind
+import com.python.Nova.model.PermissionRationaleRequest
+import com.python.Nova.model.WebAppEntry
+import com.python.Nova.model.WebAppFileInfo
 import com.python.Nova.security.CryptoHelper
+import com.python.Nova.webapps.WebAppManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -126,6 +140,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val proxyManager = app.proxyManager
     val webViewManager = WebViewManager(application, adBlocker)
     val siteSettingsStore = SiteSettingsStore(application)
+    val webAppManager = WebAppManager(application)
+    val permissionHelper = AppPermissionHelper(application)
+
+    val savedWebApps: StateFlow<List<WebAppEntry>> = webAppManager.apps
 
     val settings: StateFlow<NovaSettings> = repo.settings.stateIn(
         viewModelScope,
@@ -159,9 +177,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val vaultItems: StateFlow<List<VaultItemEntity>> = repo.vaultItems.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val siteDataUsage: StateFlow<List<SiteDataUsageEntity>> = repo.siteDataUsage.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val torManager = app.torManager
+    val torStatus: StateFlow<TorStatus> = torManager.status
     val proxyStatus: StateFlow<ProxyStatus> = proxyManager.status
     val vpnStatus: StateFlow<VpnStatus> = NovaVpnService.vpnStatus
     val downloadSpeeds: StateFlow<Map<Long, Long>> = FastDownloadService.speedBytesPerSec
+
+    val torProxyOverrideSupported: Boolean
+        get() = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }.getOrDefault(false)
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
     val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
@@ -230,6 +253,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingOsPermission = MutableStateFlow<PendingOsPermissionRequest?>(null)
     val pendingOsPermission: StateFlow<PendingOsPermissionRequest?> = _pendingOsPermission.asStateFlow()
 
+    private val _rationaleRequest = MutableStateFlow<PermissionRationaleRequest?>(null)
+    val rationaleRequest: StateFlow<PermissionRationaleRequest?> = _rationaleRequest.asStateFlow()
+
+    private val _appPermissionStates = MutableStateFlow<List<AppPermissionItemState>>(emptyList())
+    val appPermissionStates: StateFlow<List<AppPermissionItemState>> = _appPermissionStates.asStateFlow()
+
+    private val _pendingWebAppDraft = MutableStateFlow<WebAppEntry?>(null)
+    val pendingWebAppDraft: StateFlow<WebAppEntry?> = _pendingWebAppDraft.asStateFlow()
+
     private val _siteDataStoreEntries = MutableStateFlow<List<SiteDataStoreEntry>>(emptyList())
     val siteDataStoreEntries: StateFlow<List<SiteDataStoreEntry>> = _siteDataStoreEntries.asStateFlow()
 
@@ -257,6 +289,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _proxyTesting = MutableStateFlow(false)
     val proxyTesting: StateFlow<Boolean> = _proxyTesting.asStateFlow()
 
+    data class NetworkConflictPrompt(
+        val title: String,
+        val message: String,
+        val onConfirm: () -> Unit
+    )
+
+    private val _networkConflictPrompt = MutableStateFlow<NetworkConflictPrompt?>(null)
+    val networkConflictPrompt: StateFlow<NetworkConflictPrompt?> = _networkConflictPrompt.asStateFlow()
+
+    private val _hideKeyboardEvent = MutableStateFlow(0)
+    val hideKeyboardEvent: StateFlow<Int> = _hideKeyboardEvent.asStateFlow()
+
+    fun requestHideKeyboard() {
+        _hideKeyboardEvent.update { it + 1 }
+    }
+
+    private var torAutoConnectChecked = false
+
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
@@ -265,6 +315,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingFileCallback = MutableStateFlow<ValueCallback<Array<Uri>>?>(null)
     val pendingFileCallback: StateFlow<ValueCallback<Array<Uri>>?> = _pendingFileCallback.asStateFlow()
+
+    data class EditorOpenFileRequest(val tabId: String)
+    data class EditorSaveAsRequest(
+        val tabId: String,
+        val fileName: String,
+        val mimeType: String,
+        val content: String
+    )
+    private val _editorOpenFileRequest = MutableStateFlow<EditorOpenFileRequest?>(null)
+    val editorOpenFileRequest: StateFlow<EditorOpenFileRequest?> = _editorOpenFileRequest.asStateFlow()
+    private val _editorSaveAsRequest = MutableStateFlow<EditorSaveAsRequest?>(null)
+    val editorSaveAsRequest: StateFlow<EditorSaveAsRequest?> = _editorSaveAsRequest.asStateFlow()
+    private val editorUnsavedTabs = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     // --- Turn 2 UI States ---
     private val _passwordsUnlocked = MutableStateFlow(false)
@@ -366,6 +429,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         _isOnline.value = checkIsOnline()
+        webViewManager.webAppInterceptor = { req, pageHost ->
+            webAppManager.interceptRequest(req, pageHost)
+        }
+        webViewManager.onEditorMessage = { tabId, rawJson, reply ->
+            handleEditorBridgeMessage(tabId, rawJson, reply)
+        }
+        viewModelScope.launch {
+            webAppManager.initAndCleanup()
+        }
         viewModelScope.launch {
             repo.ensureDefaultsSeeded()
             // Never auto-add or auto-restore tabs on startup; 0 tabs displays the home page.
@@ -444,7 +516,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             var lastWebKey = ""
             var lastCookieHide: Boolean? = null
             settings.collect { s ->
-                val netKey = "${s.dnsMode}|${s.customDohUrl}|${s.proxyProtocol}|${s.proxyHost}|${s.proxyPort}|${s.proxyUsername}|${s.proxyPassword}"
+                if (!torAutoConnectChecked) {
+                    torAutoConnectChecked = true
+                    if (s.torEnabled && s.torAutoConnect) {
+                        if (torProxyOverrideSupported) {
+                            torManager.startTor(s)
+                        } else {
+                            viewModelScope.launch { repo.updateSettings { it.copy(torEnabled = false) } }
+                            showMessage("Tor requires WebView PROXY_OVERRIDE, which is unsupported on this device.")
+                        }
+                    }
+                }
+                val netKey = "${s.torEnabled}|${s.dnsMode}|${s.customDohUrl}|${s.proxyProtocol}|${s.proxyHost}|${s.proxyPort}|${s.proxyUsername}|${s.proxyPassword}"
                 if (netKey != lastNetKey) {
                     lastNetKey = netKey
                     runCatching {
@@ -558,7 +641,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     runCatching { repo.incrementBlockedTrackers(trackerDelta) }
                 }
             }
-            if (tab != null && !tab.isIncognito && UrlUtils.isSafeNavigableUrl(url) && url != NOVA_HOME_URL) {
+            if (tab != null && !tab.isIncognito && !settings.value.torEnabled && UrlUtils.isSafeNavigableUrl(url) && url != NOVA_HOME_URL) {
                 viewModelScope.launch { repo.addHistory(title, url) }
             }
             scheduleSaveSession()
@@ -748,6 +831,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun navigateTo(screen: BrowserScreen) {
+        requestHideKeyboard()
         if (screen == BrowserScreen.PRIVATE_BOOKMARKS && settings.value.privateBookmarksLocked && !_privateBookmarksUnlocked.value) {
             // UI triggers BiometricPrompt before unlocking
         }
@@ -775,6 +859,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openPageTools(show: Boolean) {
         _pageToolsVisible.value = show
         if (show) {
+            requestHideKeyboard()
             webViewManager.scanPageMedia(_activeTabId.value)
         }
     }
@@ -793,6 +878,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onAddressSubmit(rawInput: String) {
+        requestHideKeyboard()
         val resolved = UrlUtils.resolveInput(rawInput, settings.value.searchEngine)
         loadUrlInActiveTab(resolved)
         _suggestions.value = emptyList()
@@ -926,6 +1012,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openNewTab(url: String = NOVA_HOME_URL, isIncognito: Boolean = false, groupId: Long? = null) {
+        requestHideKeyboard()
         captureCurrentPreview()
         val profileInfo = if (isIncognito) {
             if (webViewManager.isMultiProfileSupported) "isolated" else null
@@ -952,6 +1039,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tabId: String) {
+        requestHideKeyboard()
         captureCurrentPreview()
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
         _activeTabId.value = tabId
@@ -1042,6 +1130,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun goBack(): Boolean {
+        requestHideKeyboard()
         if (_currentScreen.value != BrowserScreen.BROWSER) {
             _currentScreen.value = BrowserScreen.BROWSER
             return true
@@ -1700,6 +1789,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         perms.all { ContextCompat.checkSelfPermission(app, it) == PackageManager.PERMISSION_GRANTED }
 
     private fun handleSitePermissionRequest(request: PermissionRequest) {
+        if (settings.value.torEnabled) {
+            runCatching { request.deny() }
+            showMessage("Blocked camera/microphone permission while Tor is enabled.")
+            return
+        }
         val host = request.origin?.host?.lowercase().orEmpty()
         val tab = activeTab.value
         val isInc = tab.isIncognito
@@ -1754,18 +1848,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (hasAndroidPermissions(neededOs)) {
                 request.grant(request.resources)
             } else {
-                _pendingOsPermission.value = PendingOsPermissionRequest(
-                    permissions = neededOs,
-                    origin = host,
-                    permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
-                    remember = false,
-                    isIncognito = isInc,
-                    onResult = { ok ->
-                        if (ok) request.grant(request.resources) else {
-                            request.deny()
-                            showMessage("Android permission denied for ${host.ifBlank { "this site" }}.")
+                requestOsPermissionWithRationale(
+                    kind = if (needsCamera) AppPermissionKind.CAMERA else AppPermissionKind.MICROPHONE,
+                    req = PendingOsPermissionRequest(
+                        permissions = neededOs,
+                        origin = host,
+                        permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
+                        remember = false,
+                        isIncognito = isInc,
+                        onResult = { ok ->
+                            if (ok) request.grant(request.resources) else {
+                                request.deny()
+                                showMessage("Android permission denied for ${host.ifBlank { "this site" }}.")
+                            }
                         }
-                    }
+                    )
                 )
             }
             return
@@ -1789,6 +1886,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun handleGeolocationRequest(origin: String, callback: GeolocationPermissions.Callback) {
+        if (settings.value.torEnabled) {
+            callback.invoke(origin, false, false)
+            showMessage("Blocked location permission while Tor is enabled.")
+            return
+        }
         val host = UrlUtils.extractHost(origin).orEmpty()
         val tab = activeTab.value
         val isInc = tab.isIncognito
@@ -1806,16 +1908,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (hasAndroidPermissions(osPerms)) {
                     callback.invoke(origin, true, false)
                 } else {
-                    _pendingOsPermission.value = PendingOsPermissionRequest(
-                        permissions = osPerms,
-                        origin = host.ifBlank { origin },
-                        permType = SitePermType.LOCATION,
-                        remember = false,
-                        isIncognito = isInc,
-                        onResult = { ok ->
-                            callback.invoke(origin, ok, false)
-                            if (!ok) showMessage("Location permission denied.")
-                        }
+                    requestOsPermissionWithRationale(
+                        kind = AppPermissionKind.LOCATION,
+                        req = PendingOsPermissionRequest(
+                            permissions = osPerms,
+                            origin = host.ifBlank { origin },
+                            permType = SitePermType.LOCATION,
+                            remember = false,
+                            isIncognito = isInc,
+                            onResult = { ok ->
+                                callback.invoke(origin, ok, false)
+                                if (!ok) showMessage("Location permission denied.")
+                            }
+                        )
                     )
                 }
             }
@@ -1902,7 +2007,96 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onOsPermissionResult(granted: Boolean) {
         val pending = _pendingOsPermission.value ?: return
         _pendingOsPermission.value = null
+        val kind = when (pending.permType) {
+            SitePermType.CAMERA -> AppPermissionKind.CAMERA
+            SitePermType.MICROPHONE -> AppPermissionKind.MICROPHONE
+            SitePermType.LOCATION -> AppPermissionKind.LOCATION
+            else -> null
+        }
+        if (kind != null) {
+            viewModelScope.launch {
+                permissionHelper.markDenied(kind, denied = !granted)
+            }
+        }
         pending.onResult(granted)
+    }
+
+    fun showPermissionRationale(
+        kind: AppPermissionKind,
+        onAllow: () -> Unit,
+        onDismiss: () -> Unit = {}
+    ) {
+        _rationaleRequest.value = permissionHelper.buildRationale(
+            kind = kind,
+            onAllow = {
+                _rationaleRequest.value = null
+                viewModelScope.launch { permissionHelper.markAsked(kind) }
+                onAllow()
+            },
+            onDismiss = {
+                _rationaleRequest.value = null
+                viewModelScope.launch { permissionHelper.markDenied(kind, denied = true) }
+                onDismiss()
+            }
+        )
+    }
+
+    fun showDeniedPermissionGuide(kind: AppPermissionKind) {
+        _rationaleRequest.value = permissionHelper.buildDeniedGuide(
+            kind = kind,
+            onOpenSettings = {
+                _rationaleRequest.value = null
+                permissionHelper.openSystemSettingsFor(kind)
+            },
+            onDismiss = { _rationaleRequest.value = null }
+        )
+    }
+
+    fun dismissRationaleRequest() {
+        val req = _rationaleRequest.value
+        _rationaleRequest.value = null
+        req?.onDismiss?.invoke()
+    }
+
+    fun refreshAppPermissionStates(activity: android.app.Activity?) {
+        viewModelScope.launch {
+            _appPermissionStates.value = permissionHelper.buildAllStates(activity, settings.value)
+        }
+    }
+
+    fun markPermissionOutcome(kind: AppPermissionKind, granted: Boolean) {
+        viewModelScope.launch {
+            permissionHelper.markDenied(kind, denied = !granted)
+        }
+    }
+
+    private fun requestOsPermissionWithRationale(
+        kind: AppPermissionKind,
+        req: PendingOsPermissionRequest
+    ) {
+        val isHindi = settings.value.appLanguage == AppLanguage.HINDI
+        viewModelScope.launch {
+            val deniedPreviously = permissionHelper.wasUserDenied(kind)
+            if (deniedPreviously && !req.permissions.all { permissionHelper.isRuntimeGranted(it) }) {
+                showDeniedPermissionGuide(kind)
+                req.onResult(false)
+                return@launch
+            }
+            _rationaleRequest.value = permissionHelper.buildRationale(
+                kind = kind,
+                onAllow = {
+                    _rationaleRequest.value = null
+                    viewModelScope.launch { permissionHelper.markAsked(kind) }
+                    _pendingOsPermission.value = req
+                },
+                onDismiss = {
+                    _rationaleRequest.value = null
+                    viewModelScope.launch { permissionHelper.markDenied(kind, denied = true) }
+                    req.onResult(false)
+                    showMessage(if (isHindi) "अनुमति नहीं दी गई।" else "Permission not granted.")
+                }
+            )
+        }
     }
 
     fun resolvePermissionPrompt(allow: Boolean, remember: Boolean) {
@@ -1927,25 +2121,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (prompt.isGeolocation) {
             val osPerms = SitePermType.LOCATION.androidPermissions
             if (allow && !hasAndroidPermissions(osPerms)) {
-                _pendingOsPermission.value = PendingOsPermissionRequest(
-                    permissions = osPerms,
-                    origin = host,
-                    permType = SitePermType.LOCATION,
-                    remember = shouldPersist,
-                    isIncognito = prompt.isIncognito,
-                    onResult = { ok ->
-                        prompt.geoCallback?.invoke(prompt.origin, ok, shouldPersist && ok)
-                        if (prompt.isIncognito) {
-                            incognitoSessionPermDecisions["$tabId|$host|location"] = if (ok) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
-                        } else if (shouldPersist && host.isNotBlank()) {
-                            viewModelScope.launch {
-                                siteSettingsStore.setSitePermRule(host, SitePermType.LOCATION, if (ok) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
-                                val cur = repo.getSitePermission(host) ?: SitePermissionEntity(host = host)
-                                repo.upsertSitePermission(cur.copy(locationAllowed = ok, updatedAt = System.currentTimeMillis()))
+                requestOsPermissionWithRationale(
+                    kind = AppPermissionKind.LOCATION,
+                    req = PendingOsPermissionRequest(
+                        permissions = osPerms,
+                        origin = host,
+                        permType = SitePermType.LOCATION,
+                        remember = shouldPersist,
+                        isIncognito = prompt.isIncognito,
+                        onResult = { ok ->
+                            prompt.geoCallback?.invoke(prompt.origin, ok, shouldPersist && ok)
+                            if (prompt.isIncognito) {
+                                incognitoSessionPermDecisions["$tabId|$host|location"] = if (ok) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK
+                            } else if (shouldPersist && host.isNotBlank()) {
+                                viewModelScope.launch {
+                                    siteSettingsStore.setSitePermRule(host, SitePermType.LOCATION, if (ok) SiteRuleValue.ALLOW else SiteRuleValue.BLOCK)
+                                    val cur = repo.getSitePermission(host) ?: SitePermissionEntity(host = host)
+                                    repo.upsertSitePermission(cur.copy(locationAllowed = ok, updatedAt = System.currentTimeMillis()))
+                                }
                             }
+                            if (!ok) showMessage("Location permission denied.")
                         }
-                        if (!ok) showMessage("Location permission denied.")
-                    }
+                    )
                 )
             } else {
                 prompt.geoCallback?.invoke(prompt.origin, allow, shouldPersist && allow)
@@ -1996,16 +2193,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (allow && neededOs.isNotEmpty() && !hasAndroidPermissions(neededOs)) {
-                _pendingOsPermission.value = PendingOsPermissionRequest(
-                    permissions = neededOs,
-                    origin = host,
-                    permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
-                    remember = shouldPersist,
-                    isIncognito = prompt.isIncognito,
-                    onResult = { ok ->
-                        commitWebChoice(ok)
-                        if (!ok) showMessage("Android permission denied.")
-                    }
+                requestOsPermissionWithRationale(
+                    kind = if (needsCamera) AppPermissionKind.CAMERA else AppPermissionKind.MICROPHONE,
+                    req = PendingOsPermissionRequest(
+                        permissions = neededOs,
+                        origin = host,
+                        permType = if (needsCamera) SitePermType.CAMERA else SitePermType.MICROPHONE,
+                        remember = shouldPersist,
+                        isIncognito = prompt.isIncognito,
+                        onResult = { ok ->
+                            commitWebChoice(ok)
+                            if (!ok) showMessage("Android permission denied.")
+                        }
+                    )
                 )
             } else {
                 commitWebChoice(allow)
@@ -2175,15 +2375,199 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveAndTestDns(mode: DnsMode, customUrl: String) {
+    fun dismissNetworkConflict() {
+        _networkConflictPrompt.value = null
+    }
+
+    fun confirmNetworkConflict() {
+        val action = _networkConflictPrompt.value?.onConfirm
+        _networkConflictPrompt.value = null
+        action?.invoke()
+    }
+
+    private fun activeOtherNetworkModes(s: NovaSettings): List<String> = buildList {
+        if (s.dnsMode != DnsMode.OFF) add("Private DNS")
+        if (s.proxyProtocol != ProxyProtocol.OFF) add("Proxy")
+        if (s.vpnEnabled || vpnStatus.value.isRunning || vpnStatus.value.isConnecting) add("WireGuard VPN")
+    }
+
+    fun requestVpnEnableWithConflictCheck(onProceed: () -> Unit) {
+        val s = settings.value
+        val conflicts = buildList {
+            if (s.torEnabled || torStatus.value.isActiveOrConnecting) add("Tor")
+            if (s.dnsMode != DnsMode.OFF) add("Private DNS")
+            if (s.proxyProtocol != ProxyProtocol.OFF) add("Proxy")
+        }
+        if (conflicts.isEmpty()) {
+            onProceed()
+            return
+        }
+        _networkConflictPrompt.value = NetworkConflictPrompt(
+            title = "Switch to WireGuard VPN?",
+            message = "WireGuard VPN cannot run together with ${conflicts.joinToString(", ")}. Turn them off and start WireGuard VPN?",
+            onConfirm = {
+                torManager.stopTor()
+                viewModelScope.launch {
+                    repo.updateSettings {
+                        it.copy(
+                            torEnabled = false,
+                            dnsMode = DnsMode.OFF,
+                            proxyProtocol = ProxyProtocol.OFF
+                        )
+                    }
+                    _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+                    _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+                    onProceed()
+                }
+            }
+        )
+    }
+
+    fun toggleTor(enable: Boolean) {
+        if (!enable) {
+            torManager.stopTor()
+            viewModelScope.launch {
+                repo.updateSettings { it.copy(torEnabled = false) }
+            }
+            return
+        }
+        if (!torProxyOverrideSupported) {
+            showMessage("Tor cannot be enabled: this device's WebView does not support PROXY_OVERRIDE.")
+            return
+        }
+        val s = settings.value
+        val conflicts = activeOtherNetworkModes(s)
+        if (conflicts.isNotEmpty()) {
+            _networkConflictPrompt.value = NetworkConflictPrompt(
+                title = "Switch to built-in Tor?",
+                message = "Tor cannot run together with ${conflicts.joinToString(", ")}. Turn them off and connect through Tor?",
+                onConfirm = { enableTorNow() }
+            )
+        } else {
+            enableTorNow()
+        }
+    }
+
+    private fun enableTorNow() {
+        runCatching { NovaVpnService.stop(app) }
         viewModelScope.launch {
             repo.updateSettings {
                 it.copy(
+                    torEnabled = true,
+                    dnsMode = DnsMode.OFF,
+                    proxyProtocol = ProxyProtocol.OFF,
+                    vpnEnabled = false
+                )
+            }
+            _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+            _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
+            val updated = settings.value.copy(
+                torEnabled = true,
+                dnsMode = DnsMode.OFF,
+                proxyProtocol = ProxyProtocol.OFF,
+                vpnEnabled = false
+            )
+            // Apply kill switch immediately BEFORE Tor starts bootstrapping
+            runCatching { proxyManager.applySettings(updated) }
+            torManager.startTor(updated)
+        }
+    }
+
+    fun saveTorConfig(
+        bridgeMode: TorBridgeMode,
+        customBridges: String,
+        exitCountry: String,
+        autoConnect: Boolean
+    ) {
+        val cleanCountry = exitCountry.trim().lowercase().take(2)
+        viewModelScope.launch {
+            repo.updateSettings {
+                it.copy(
+                    torBridgeMode = bridgeMode,
+                    torCustomBridges = customBridges,
+                    torExitCountry = cleanCountry,
+                    torAutoConnect = autoConnect
+                )
+            }
+            if (settings.value.torEnabled || torStatus.value.isActiveOrConnecting) {
+                val updated = settings.value.copy(
+                    torEnabled = true,
+                    torBridgeMode = bridgeMode,
+                    torCustomBridges = customBridges,
+                    torExitCountry = cleanCountry,
+                    torAutoConnect = autoConnect
+                )
+                torManager.stopTor()
+                delay(300)
+                torManager.startTor(updated)
+            } else {
+                showMessage("Tor settings saved")
+            }
+        }
+    }
+
+    fun checkTorConnection() {
+        viewModelScope.launch {
+            torManager.checkTorConnection()
+        }
+    }
+
+    fun newTorIdentity() {
+        viewModelScope.launch {
+            val res = torManager.newIdentity()
+            webViewManager.clearAllBrowsingData()
+            val tabId = _activeTabId.value
+            if (tabId.isNotBlank()) {
+                webViewManager.getWebView(tabId)?.reload()
+            }
+            res.fold(
+                onSuccess = { showMessage("New Tor identity active. Cookies, cache, and site data cleared.") },
+                onFailure = { showMessage(it.message ?: "Cleared site data; Tor identity switch failed.") }
+            )
+        }
+    }
+
+    fun clearTorLogs() {
+        torManager.clearLogs()
+    }
+
+    fun saveAndTestDns(mode: DnsMode, customUrl: String) {
+        val s = settings.value
+        val conflicts = if (mode != DnsMode.OFF) buildList {
+            if (s.torEnabled || torStatus.value.isActiveOrConnecting) add("Tor")
+            if (s.proxyProtocol != ProxyProtocol.OFF) add("Proxy")
+            if (s.vpnEnabled || vpnStatus.value.isRunning || vpnStatus.value.isConnecting) add("WireGuard VPN")
+        } else emptyList()
+        if (conflicts.isNotEmpty()) {
+            _networkConflictPrompt.value = NetworkConflictPrompt(
+                title = "Switch to Private DNS?",
+                message = "Private DNS cannot run together with ${conflicts.joinToString(", ")}. Turn them off and enable Private DNS?",
+                onConfirm = { applyDnsInternal(mode, customUrl) }
+            )
+            return
+        }
+        applyDnsInternal(mode, customUrl)
+    }
+
+    private fun applyDnsInternal(mode: DnsMode, customUrl: String) {
+        if (mode != DnsMode.OFF) {
+            torManager.stopTor()
+            runCatching { NovaVpnService.stop(app) }
+        }
+        viewModelScope.launch {
+            repo.updateSettings {
+                it.copy(
+                    torEnabled = if (mode != DnsMode.OFF) false else it.torEnabled,
+                    proxyProtocol = if (mode != DnsMode.OFF) ProxyProtocol.OFF else it.proxyProtocol,
+                    vpnEnabled = if (mode != DnsMode.OFF) false else it.vpnEnabled,
                     dnsMode = mode,
                     customDohUrl = if (customUrl.isNotBlank()) customUrl.trim() else it.customDohUrl
                 )
             }
             val updated = settings.value.copy(
+                torEnabled = if (mode != DnsMode.OFF) false else settings.value.torEnabled,
+                proxyProtocol = if (mode != DnsMode.OFF) ProxyProtocol.OFF else settings.value.proxyProtocol,
+                vpnEnabled = if (mode != DnsMode.OFF) false else settings.value.vpnEnabled,
                 dnsMode = mode,
                 customDohUrl = if (customUrl.isNotBlank()) customUrl.trim() else settings.value.customDohUrl
             )
@@ -2191,6 +2575,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 dnsTestJob?.cancel()
                 _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
             } else {
+                _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
                 runDnsConnectionTest(updated)
             }
         }
@@ -2223,10 +2608,41 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         username: String,
         password: String
     ) {
+        val s = settings.value
+        val conflicts = if (protocol != ProxyProtocol.OFF) buildList {
+            if (s.torEnabled || torStatus.value.isActiveOrConnecting) add("Tor")
+            if (s.dnsMode != DnsMode.OFF) add("Private DNS")
+            if (s.vpnEnabled || vpnStatus.value.isRunning || vpnStatus.value.isConnecting) add("WireGuard VPN")
+        } else emptyList()
+        if (conflicts.isNotEmpty()) {
+            _networkConflictPrompt.value = NetworkConflictPrompt(
+                title = "Switch to Proxy?",
+                message = "Proxy cannot run together with ${conflicts.joinToString(", ")}. Turn them off and enable Proxy?",
+                onConfirm = { applyProxyInternal(protocol, host, port, username, password) }
+            )
+            return
+        }
+        applyProxyInternal(protocol, host, port, username, password)
+    }
+
+    private fun applyProxyInternal(
+        protocol: ProxyProtocol,
+        host: String,
+        port: Int,
+        username: String,
+        password: String
+    ) {
+        if (protocol != ProxyProtocol.OFF) {
+            torManager.stopTor()
+            runCatching { NovaVpnService.stop(app) }
+        }
         val cleanPort = port.coerceIn(1, 65535)
         viewModelScope.launch {
             repo.updateSettings {
                 it.copy(
+                    torEnabled = if (protocol != ProxyProtocol.OFF) false else it.torEnabled,
+                    dnsMode = if (protocol != ProxyProtocol.OFF) DnsMode.OFF else it.dnsMode,
+                    vpnEnabled = if (protocol != ProxyProtocol.OFF) false else it.vpnEnabled,
                     proxyProtocol = protocol,
                     proxyHost = host.trim(),
                     proxyPort = cleanPort,
@@ -2235,6 +2651,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             val updated = settings.value.copy(
+                torEnabled = if (protocol != ProxyProtocol.OFF) false else settings.value.torEnabled,
+                dnsMode = if (protocol != ProxyProtocol.OFF) DnsMode.OFF else settings.value.dnsMode,
+                vpnEnabled = if (protocol != ProxyProtocol.OFF) false else settings.value.vpnEnabled,
                 proxyProtocol = protocol,
                 proxyHost = host.trim(),
                 proxyPort = cleanPort,
@@ -2247,6 +2666,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _proxyTestResult.value = null
                 _proxyHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
             } else {
+                _dnsHealth.value = ConnectionHealth(HealthStatus.OFF, "Off")
                 runProxyConnectionTest(updated)
             }
         }
@@ -2958,6 +3378,380 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _privateBookmarksUnlocked.value = false
         if (settings.value.appLockEnabled) {
             _appUnlocked.value = false
+        }
+    }
+
+    // --- My Web Apps (Isolated HTTPS Origins) ---
+
+    fun importWebAppHtml(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            webAppManager.importHtmlFileToDraft(uri, displayName)
+                .onSuccess { draft -> _pendingWebAppDraft.value = draft }
+                .onFailure { showMessage("HTML import failed: ${it.message}") }
+        }
+    }
+
+    fun importWebAppZip(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            webAppManager.importZipFileToDraft(uri, displayName)
+                .onSuccess { draft -> _pendingWebAppDraft.value = draft }
+                .onFailure { showMessage("ZIP import failed: ${it.message}") }
+        }
+    }
+
+    fun createWebAppFromPastedHtml(
+        html: String,
+        name: String,
+        iconEmoji: String,
+        iconColorArgb: Long,
+        runImmediately: Boolean
+    ) {
+        viewModelScope.launch {
+            webAppManager.importPastedHtmlToDraft(html, name, iconEmoji, iconColorArgb)
+                .onSuccess { draft ->
+                    if (runImmediately) {
+                        runWebApp(draft)
+                    } else {
+                        saveWebAppDraft(draft, name, iconEmoji, iconColorArgb, runAfterSave = false)
+                    }
+                }
+                .onFailure { showMessage("Failed to create app: ${it.message}") }
+        }
+    }
+
+    fun saveWebAppDraft(
+        draft: WebAppEntry,
+        name: String,
+        iconEmoji: String,
+        iconColorArgb: Long,
+        runAfterSave: Boolean
+    ) {
+        _pendingWebAppDraft.value = null
+        viewModelScope.launch {
+            webAppManager.saveDraftAsPermanent(draft, name, iconEmoji, iconColorArgb)
+                .onSuccess { saved ->
+                    showMessage("Saved \"${saved.name}\"")
+                    if (runAfterSave) runWebApp(saved)
+                }
+                .onFailure { showMessage("Save failed: ${it.message}") }
+        }
+    }
+
+    fun runWebAppDraftWithoutSaving(draft: WebAppEntry) {
+        _pendingWebAppDraft.value = null
+        runWebApp(draft)
+    }
+
+    fun discardWebAppDraft(draft: WebAppEntry) {
+        _pendingWebAppDraft.value = null
+        viewModelScope.launch {
+            webAppManager.discardDraft(draft.id)
+        }
+    }
+
+    fun runWebApp(entry: WebAppEntry) {
+        openNewTab(entry.launchUrl, isIncognito = false)
+        _currentScreen.value = BrowserScreen.BROWSER
+    }
+
+    fun renameWebApp(entry: WebAppEntry, newName: String, iconEmoji: String, iconColorArgb: Long) {
+        viewModelScope.launch {
+            webAppManager.renameApp(entry.id, newName, iconEmoji, iconColorArgb)
+                .onSuccess { showMessage("Updated \"${it.name}\"") }
+                .onFailure { showMessage("Rename failed: ${it.message}") }
+        }
+    }
+
+    fun duplicateWebApp(entry: WebAppEntry) {
+        viewModelScope.launch {
+            webAppManager.duplicateApp(entry.id)
+                .onSuccess { showMessage("Duplicated as \"${it.name}\"") }
+                .onFailure { showMessage("Duplicate failed: ${it.message}") }
+        }
+    }
+
+    fun replaceWebAppFile(appId: String, uri: Uri, isZip: Boolean) {
+        viewModelScope.launch {
+            webAppManager.replaceAppWithFile(appId, uri, isZip)
+                .onSuccess { updated ->
+                    showMessage("Replaced files for \"${updated.name}\"")
+                    // Reload any open tab pointing at this app.
+                    _tabs.value.filter { it.url.contains(updated.host, ignoreCase = true) }.forEach { tab ->
+                        webViewManager.getWebView(tab.id)?.reload()
+                    }
+                }
+                .onFailure { showMessage("Replace failed: ${it.message}") }
+        }
+    }
+
+    fun exportWebAppToZip(appId: String, destUri: Uri) {
+        viewModelScope.launch {
+            webAppManager.exportAppToZip(appId, destUri)
+                .onSuccess { showMessage("Web app exported as ZIP.") }
+                .onFailure { showMessage("Export failed: ${it.message}") }
+        }
+    }
+
+    suspend fun listWebAppFiles(appId: String): List<WebAppFileInfo> = webAppManager.listAppFiles(appId)
+
+    suspend fun readWebAppTextFile(appId: String, relPath: String): Result<String> =
+        webAppManager.readAppTextFile(appId, relPath)
+
+    suspend fun saveWebAppTextFile(appId: String, relPath: String, content: String): Result<WebAppEntry> =
+        webAppManager.writeAppTextFile(appId, relPath, content).onSuccess { updated ->
+            _tabs.value.filter { it.url.contains(updated.host, ignoreCase = true) }.forEach { tab ->
+                webViewManager.getWebView(tab.id)?.reload()
+            }
+        }
+
+    fun addWebAppToSpeedDial(entry: WebAppEntry) {
+        viewModelScope.launch {
+            repo.addSpeedDial(entry.name, entry.launchUrl)
+            showMessage("Added \"${entry.name}\" to Speed Dial.")
+        }
+    }
+
+    fun addWebAppToHomeScreen(entry: WebAppEntry) {
+        if (ShortcutManagerCompat.isRequestPinShortcutSupported(app)) {
+            val intent = Intent(app, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = Uri.parse(entry.launchUrl)
+            }
+            val info = ShortcutInfoCompat.Builder(app, "nova_webapp_${entry.id}")
+                .setShortLabel(entry.name.take(24).ifBlank { "Web App" })
+                .setIcon(IconCompat.createWithResource(app, R.mipmap.ic_launcher))
+                .setIntent(intent)
+                .build()
+            ShortcutManagerCompat.requestPinShortcut(app, info, null)
+            showMessage("Home screen shortcut requested for \"${entry.name}\".")
+        } else {
+            showMessage("Pinning shortcuts isn't supported by this launcher.")
+        }
+    }
+
+    fun deleteWebApp(entry: WebAppEntry) {
+        viewModelScope.launch {
+            webAppManager.deleteApp(entry.id)
+                .onSuccess {
+                    // Close tabs pointing to the deleted web app.
+                    _tabs.value.filter { it.url.contains(entry.host, ignoreCase = true) }.forEach { tab ->
+                        closeTab(tab.id)
+                    }
+                    // Delete stored site data (cookies, localStorage, IndexedDB) and per-origin permissions.
+                    webViewManager.deleteSiteData(entry.host, entry.originUrl) {}
+                    siteSettingsStore.resetSite(entry.host)
+                    repo.getSitePermission(entry.host)?.let { repo.deleteSitePermission(it) }
+                    showMessage("Deleted \"${entry.name}\" and its stored data.")
+                }
+                .onFailure { showMessage("Delete failed: ${it.message}") }
+        }
+    }
+
+    // --- Online CodeMirror Text Editor ---
+
+    fun openTextEditor() {
+        _currentScreen.value = BrowserScreen.BROWSER
+        if (_tabs.value.isEmpty() || _activeTabId.value.isBlank()) {
+            openNewTab(url = NovaEditorConstants.EDITOR_URL, isIncognito = false)
+        } else {
+            loadUrlInActiveTab(NovaEditorConstants.EDITOR_URL)
+        }
+    }
+
+    fun clearEditorOpenFileRequest() {
+        _editorOpenFileRequest.value = null
+    }
+
+    fun clearEditorSaveAsRequest() {
+        _editorSaveAsRequest.value = null
+    }
+
+    fun completeEditorOpenFile(tabId: String, uri: Uri, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val maxBytes = 10L * 1024L * 1024L
+                val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) error("File is larger than 10 MB.")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: error("Could not read selected file.")
+                val text = bytes.toString(Charsets.UTF_8)
+                val payload = JSONObject()
+                    .put("type", "fileOpened")
+                    .put("fileName", displayName.ifBlank { "opened.txt" })
+                    .put("content", text)
+                    .toString()
+                webViewManager.sendEditorEvent(tabId, payload)
+            }.onFailure { err ->
+                showMessage("Open failed: ${err.message}")
+            }
+        }
+    }
+
+    fun completeEditorSaveAs(req: EditorSaveAsRequest, uri: Uri, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = req.content.toByteArray(Charsets.UTF_8)
+                app.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: error("Could not write to selected location.")
+                val savedName = displayName.ifBlank { req.fileName }
+                val payload = JSONObject()
+                    .put("type", "savedAs")
+                    .put("fileName", savedName)
+                    .put("location", "Selected folder")
+                    .put("uri", uri.toString())
+                    .toString()
+                webViewManager.sendEditorEvent(req.tabId, payload)
+            }.onFailure { err ->
+                showMessage("Save As failed: ${err.message}")
+            }
+        }
+    }
+
+    private fun handleEditorBridgeMessage(tabId: String, rawJson: String, reply: (String) -> Unit) {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        val id = obj.optString("id", "")
+        val action = obj.optString("action", "")
+        val s = settings.value
+
+        when (action) {
+            "getEditorState" -> {
+                val dest = DownloadStorageHelper.describeSaveDestination(
+                    s.downloadFolderUri, s.downloadFolderLabel, usedFallback = false
+                )
+                val payload = JSONObject()
+                    .put("type", "editorInit")
+                    .put("downloadFolderLabel", dest)
+                    .put("isHindi", s.appLanguage == com.python.Nova.model.AppLanguage.HINDI)
+                    .put("darkTheme", s.themeMode != com.python.Nova.model.ThemeMode.LIGHT)
+                    .toString()
+                webViewManager.sendEditorEvent(tabId, payload)
+            }
+            "notifyUnsavedState" -> {
+                editorUnsavedTabs[tabId] = obj.optBoolean("hasUnsaved", false)
+            }
+            "openFile" -> {
+                _editorOpenFileRequest.value = EditorOpenFileRequest(tabId)
+            }
+            "saveAs" -> {
+                val fileName = DownloadStorageHelper.sanitizeDisplayName(
+                    obj.optString("fileName", "index.html").ifBlank { "index.html" }
+                )
+                val mimeType = obj.optString("mimeType", "text/plain").ifBlank { "text/plain" }
+                val content = obj.optString("content", "")
+                _editorSaveAsRequest.value = EditorSaveAsRequest(tabId, fileName, mimeType, content)
+            }
+            "saveToDownloads" -> {
+                val rawName = obj.optString("fileName", "index.html").ifBlank { "index.html" }
+                val fileName = DownloadStorageHelper.sanitizeDisplayName(rawName)
+                val content = obj.optString("content", "")
+                val mimeType = obj.optString("mimeType", "text/html").ifBlank { "text/plain" }
+                val mode = obj.optString("mode", "check")
+                viewModelScope.launch(Dispatchers.IO) {
+                    val resJson = runCatching {
+                        val destLabel = DownloadStorageHelper.describeSaveDestination(
+                            s.downloadFolderUri, s.downloadFolderLabel, usedFallback = false
+                        )
+                        if (mode == "check" && DownloadStorageHelper.fileExistsInConfiguredFolder(app, fileName, s.downloadFolderUri)) {
+                            JSONObject()
+                                .put("id", id)
+                                .put("status", "exists")
+                                .put("location", destLabel)
+                        } else {
+                            val replace = mode == "replace"
+                            val saved = DownloadStorageHelper.saveTextWithConflictMode(
+                                context = app,
+                                text = content,
+                                displayName = fileName,
+                                mimeType = mimeType,
+                                customTreeUri = s.downloadFolderUri,
+                                replaceExisting = replace
+                            )
+                            val finalLoc = DownloadStorageHelper.describeSaveDestination(
+                                s.downloadFolderUri, s.downloadFolderLabel, saved.usedFallback
+                            )
+                            JSONObject()
+                                .put("id", id)
+                                .put("status", "saved")
+                                .put("fileName", saved.savedDisplayName)
+                                .put("location", finalLoc)
+                                .put("uri", saved.uri.orEmpty())
+                                .put("warning", saved.warningMessage.orEmpty())
+                        }
+                    }.getOrElse { err ->
+                        JSONObject()
+                            .put("id", id)
+                            .put("status", "error")
+                            .put("message", err.message ?: "Save failed")
+                    }
+                    reply(resJson.toString())
+                }
+            }
+            "openSavedFile" -> {
+                val uriStr = obj.optString("uri", "")
+                if (uriStr.isNotBlank()) {
+                    viewModelScope.launch(Dispatchers.Main) {
+                        runCatching {
+                            val parsed = Uri.parse(uriStr)
+                            val openUri = if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+                                FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", File(parsed.path!!))
+                            } else parsed
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(openUri, app.contentResolver.getType(openUri) ?: "text/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            app.startActivity(intent)
+                        }.onFailure {
+                            showMessage("No app available to open this file.")
+                        }
+                    }
+                }
+            }
+            "saveToMyWebApps" -> {
+                val rawFileName = obj.optString("fileName", "index.html").ifBlank { "index.html" }
+                val appName = obj.optString("appName", "").trim()
+                    .ifBlank { rawFileName.substringBeforeLast('.').ifBlank { "My Web App" } }
+                    .take(60)
+                val content = obj.optString("content", "")
+                viewModelScope.launch(Dispatchers.IO) {
+                    val resJson = runCatching {
+                        val draft = webAppManager.importPastedHtmlToDraft(
+                            html = content,
+                            name = appName,
+                            iconEmoji = "🌐",
+                            iconColorArgb = com.python.Nova.model.WEB_APP_ICON_COLORS.first()
+                        ).getOrThrow()
+                        val saved = webAppManager.saveDraftAsPermanent(
+                            draft = draft,
+                            name = appName,
+                            iconEmoji = draft.iconEmoji,
+                            iconColorArgb = draft.iconColorArgb
+                        ).getOrThrow()
+                        JSONObject()
+                            .put("id", id)
+                            .put("status", "saved")
+                            .put("appId", saved.id)
+                            .put("name", saved.name)
+                            .put("launchUrl", saved.launchUrl)
+                    }.getOrElse { err ->
+                        JSONObject()
+                            .put("id", id)
+                            .put("status", "error")
+                            .put("message", err.message ?: "Could not save web app")
+                    }
+                    reply(resJson.toString())
+                }
+            }
         }
     }
 

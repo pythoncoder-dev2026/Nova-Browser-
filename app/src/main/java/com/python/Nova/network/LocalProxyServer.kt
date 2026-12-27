@@ -20,11 +20,16 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.net.URI
+import java.net.URL
 import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -52,6 +57,8 @@ class LocalProxyServer(
     private var config: NovaSettings = NovaSettings()
     @Volatile
     private var lastDnsKey: String = ""
+    @Volatile
+    var torSocksPortProvider: () -> Int = { 0 }
 
     private val _status = MutableStateFlow(ProxyStatus())
     val status: StateFlow<ProxyStatus> = _status.asStateFlow()
@@ -60,7 +67,11 @@ class LocalProxyServer(
         get() = serverSocket?.localPort ?: 0
 
     fun shouldBeActive(settings: NovaSettings): Boolean =
-        settings.proxyProtocol != ProxyProtocol.OFF || settings.dnsMode != DnsMode.OFF
+        settings.torEnabled || settings.proxyProtocol != ProxyProtocol.OFF || settings.dnsMode != DnsMode.OFF
+
+    fun isActiveConfig(): Boolean = shouldBeActive(config)
+
+    fun isTorEnabled(): Boolean = config.torEnabled
 
     fun updateConfig(settings: NovaSettings) {
         val nextDnsKey = "${settings.dnsMode}|${settings.customDohUrl}"
@@ -104,6 +115,9 @@ class LocalProxyServer(
     }
 
     private fun buildModeLabel(s: NovaSettings): String {
+        if (s.torEnabled) {
+            return "Tor SOCKS5 (kill switch)"
+        }
         val parts = mutableListOf<String>()
         if (s.proxyProtocol != ProxyProtocol.OFF) {
             parts.add("${s.proxyProtocol.label} (${s.proxyHost}:${s.proxyPort})")
@@ -221,10 +235,12 @@ class LocalProxyServer(
                 }
                 val port = if (uri != null && uri.port > 0) uri.port else 80
                 val upstream = runCatching {
-                    when (currentCfg.proxyProtocol) {
-                        ProxyProtocol.HTTP, ProxyProtocol.HTTPS -> openHttpProxySocket(currentCfg)
-                        ProxyProtocol.SOCKS5 -> openSocks5Socket(host, port, currentCfg)
-                        ProxyProtocol.OFF -> openDohDirectSocket(host, port, currentCfg)
+                    when {
+                        currentCfg.torEnabled -> openTorSocks5Socket(host, port)
+                        currentCfg.proxyProtocol == ProxyProtocol.HTTP || currentCfg.proxyProtocol == ProxyProtocol.HTTPS ->
+                            openHttpProxySocket(currentCfg)
+                        currentCfg.proxyProtocol == ProxyProtocol.SOCKS5 -> openSocks5Socket(host, port, currentCfg)
+                        else -> openDohDirectSocket(host, port, currentCfg)
                     }
                 }.getOrElse { err ->
                     reportError(err.message ?: "Upstream HTTP error")
@@ -233,7 +249,9 @@ class LocalProxyServer(
                 }
                 upstream.use { upSock ->
                     val upOut = BufferedOutputStream(upSock.getOutputStream())
-                    if (currentCfg.proxyProtocol == ProxyProtocol.HTTP || currentCfg.proxyProtocol == ProxyProtocol.HTTPS) {
+                    if (!currentCfg.torEnabled &&
+                        (currentCfg.proxyProtocol == ProxyProtocol.HTTP || currentCfg.proxyProtocol == ProxyProtocol.HTTPS)
+                    ) {
                         val rebuilt = buildHttpProxyRequest(method, target, version, lines.drop(1), currentCfg)
                         upOut.write(rebuilt)
                     } else {
@@ -250,6 +268,9 @@ class LocalProxyServer(
     }
 
     private fun openTunnel(host: String, port: Int, cfg: NovaSettings): Socket {
+        if (cfg.torEnabled) {
+            return openTorSocks5Socket(host, port)
+        }
         return when (cfg.proxyProtocol) {
             ProxyProtocol.SOCKS5 -> openSocks5Socket(host, port, cfg)
             ProxyProtocol.HTTP, ProxyProtocol.HTTPS -> {
@@ -311,6 +332,70 @@ class LocalProxyServer(
         } else {
             raw
         }
+    }
+
+    private fun openTorSocks5Socket(targetHost: String, targetPort: Int): Socket {
+        val socksPort = torSocksPortProvider()
+        if (socksPort !in 1..65535) {
+            throw IllegalStateException("Tor kill switch active: Tor is not connected yet.")
+        }
+        val socket = Socket()
+        runCatching { socket.tcpNoDelay = true }
+        socket.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), socksPort), 15_000)
+        socket.soTimeout = 60_000
+        val out = socket.getOutputStream()
+        val inp = socket.getInputStream()
+
+        // No-auth SOCKS5 handshake
+        out.write(byteArrayOf(0x05, 0x01, 0x00))
+        out.flush()
+        val ver = inp.read()
+        val method = inp.read()
+        if (ver != 0x05 || method != 0x00) {
+            socket.close()
+            throw IllegalStateException("Tor SOCKS5 greeting rejected")
+        }
+
+        // CONNECT with ATYP=0x03 so DNS (including .onion) always resolves inside Tor
+        val cleanHost = targetHost.trim().removeSurrounding("[", "]")
+        val hostBytes = cleanHost.toByteArray(Charsets.US_ASCII)
+        if (hostBytes.isEmpty() || hostBytes.size > 255) {
+            socket.close()
+            throw IllegalStateException("Invalid target host for Tor SOCKS5")
+        }
+        val req = ByteArrayOutputStream()
+        req.write(0x05)
+        req.write(0x01) // CONNECT
+        req.write(0x00) // RSV
+        req.write(0x03) // DOMAINNAME
+        req.write(hostBytes.size)
+        req.write(hostBytes)
+        req.write((targetPort ushr 8) and 0xFF)
+        req.write(targetPort and 0xFF)
+        out.write(req.toByteArray())
+        out.flush()
+
+        val respVer = inp.read()
+        val rep = inp.read()
+        inp.read() // RSV
+        val atyp = inp.read()
+        if (respVer != 0x05 || rep != 0x00) {
+            socket.close()
+            throw IllegalStateException("Tor SOCKS5 CONNECT failed (code $rep)")
+        }
+        when (atyp) {
+            0x01 -> inp.skipBytesExact(4 + 2)
+            0x04 -> inp.skipBytesExact(16 + 2)
+            0x03 -> {
+                val len = inp.read().coerceAtLeast(0)
+                inp.skipBytesExact(len + 2)
+            }
+            else -> {
+                socket.close()
+                throw IllegalStateException("Tor SOCKS5 invalid address type $atyp")
+            }
+        }
+        return socket
     }
 
     private fun openSocks5Socket(targetHost: String, targetPort: Int, cfg: NovaSettings): Socket {
@@ -557,6 +642,53 @@ class LocalProxyServer(
             val b = read()
             if (b == -1) break
             remaining--
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var activeInstance: LocalProxyServer? = null
+
+        fun registerGlobal(instance: LocalProxyServer) {
+            activeInstance = instance
+        }
+
+        fun currentProxyOrNull(): Proxy? {
+            val inst = activeInstance ?: return null
+            if (!inst.isActiveConfig()) return null
+            val port = runCatching { inst.ensureStarted() }.getOrDefault(0)
+            return if (port in 1..65535) {
+                Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+            } else {
+                // Fail closed: return unreachable loopback proxy instead of direct!
+                Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 1))
+            }
+        }
+
+        fun isTorActive(): Boolean = activeInstance?.isTorEnabled() == true
+
+        fun openConnection(url: URL): HttpURLConnection {
+            val proxy = currentProxyOrNull()
+            return if (proxy != null) {
+                url.openConnection(proxy) as HttpURLConnection
+            } else {
+                url.openConnection() as HttpURLConnection
+            }
+        }
+
+        val okHttpProxySelector: ProxySelector = object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> {
+                val host = uri?.host.orEmpty()
+                if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+                    return listOf(Proxy.NO_PROXY)
+                }
+                val proxy = currentProxyOrNull()
+                return listOf(proxy ?: Proxy.NO_PROXY)
+            }
+
+            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: java.io.IOException?) {
+                // Never fall back to direct on failure.
+            }
         }
     }
 }

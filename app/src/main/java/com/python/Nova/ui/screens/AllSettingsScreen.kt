@@ -109,6 +109,7 @@ fun AllSettingsScreen(
     ) -> Unit = { _, _, _, _, _, _ -> },
     onOpenDefaultBrowserSettings: () -> Unit,
     onOpenSitePermissions: () -> Unit,
+    onOpenPermissions: () -> Unit = {},
     onOpenPasswords: () -> Unit,
     onOpenMediaVault: () -> Unit,
     onOpenElementBlocker: () -> Unit,
@@ -592,6 +593,14 @@ fun AllSettingsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Site settings", maxLines = 1)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenPermissions,
+                        modifier = Modifier.fillMaxWidth().testTag("open_app_permissions_button")
+                    ) {
+                        Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.permissions, maxLines = 1)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(onClick = { showConfirmClear = true }, modifier = Modifier.weight(1f)) {

@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.python.Nova.BuildConfig
+import com.python.Nova.network.LocalProxyServer
 import com.python.Nova.security.SecurityGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,6 +43,7 @@ object UpdateChecker {
     )
 
     private val client = OkHttpClient.Builder()
+        .proxySelector(LocalProxyServer.okHttpProxySelector)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -221,15 +223,21 @@ object UpdateChecker {
         }
     }
 
+    fun hasInstallPermission(context: Context): Boolean =
+        context.packageManager.canRequestPackageInstalls()
+
+    fun openInstallPermissionSettings(context: Context) {
+        val settingsIntent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(settingsIntent) }
+    }
+
     fun installVerifiedApk(context: Context, apkFile: File): Result<Unit> = runCatching {
-        if (!context.packageManager.canRequestPackageInstalls()) {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(settingsIntent)
+        if (!hasInstallPermission(context)) {
             error("Allow installs from Nova Browser, then tap Update again.")
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)

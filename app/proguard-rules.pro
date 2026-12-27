@@ -53,6 +53,19 @@
     public static void loadSharedLibrary(android.content.Context, java.lang.String);
 }
 
+# Guardian Project tor-android (libtor.so) JNI callbacks and jtorctl classes.
+-keep class org.torproject.jni.TorService {
+    <fields>;
+    <methods>;
+}
+-keep class org.torproject.jni.TorService$LocalBinder {
+    <methods>;
+}
+-keep class org.torproject.jni.GeoipUtils {
+    <methods>;
+}
+-keep class net.freehaven.tor.control.** { *; }
+
 # ML Kit Translate & Language Identification JNI bridges (exact package members).
 -keep class com.google.mlkit.nl.translate.internal.** { *; }
 -keep class com.google.mlkit.nl.languageid.internal.** { *; }

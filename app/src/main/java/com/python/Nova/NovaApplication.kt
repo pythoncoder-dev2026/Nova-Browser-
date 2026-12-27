@@ -8,6 +8,7 @@ import com.python.Nova.logging.DevLogger
 import com.python.Nova.network.AdBlocker
 import com.python.Nova.network.LocalProxyServer
 import com.python.Nova.network.ProxyManager
+import com.python.Nova.network.TorManager
 import com.python.Nova.security.CrashReporter
 import com.python.Nova.security.CryptoHelper
 import com.python.Nova.security.SecurityGuard
@@ -22,7 +23,11 @@ class NovaApplication : Application() {
         private set
     lateinit var adBlocker: AdBlocker
         private set
+    lateinit var localProxyServer: LocalProxyServer
+        private set
     lateinit var proxyManager: ProxyManager
+        private set
+    lateinit var torManager: TorManager
         private set
     lateinit var securityStatus: SecurityGuard.SecurityStatus
         private set
@@ -39,6 +44,10 @@ class NovaApplication : Application() {
         preferences = NovaPreferences(this)
         repository = NovaRepository(database, preferences)
         adBlocker = AdBlocker(this)
-        proxyManager = ProxyManager(LocalProxyServer(context = this))
+        localProxyServer = LocalProxyServer(context = this)
+        LocalProxyServer.registerGlobal(localProxyServer)
+        torManager = TorManager(this, localProxyServer)
+        localProxyServer.torSocksPortProvider = { torManager.activeSocksPort }
+        proxyManager = ProxyManager(localProxyServer)
     }
 }

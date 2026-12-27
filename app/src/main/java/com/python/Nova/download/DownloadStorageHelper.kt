@@ -160,6 +160,173 @@ object DownloadStorageHelper {
         }
     }
 
+    fun fileExistsInConfiguredFolder(
+        context: Context,
+        displayName: String,
+        customTreeUri: String
+    ): Boolean {
+        val safeName = sanitizeDisplayName(displayName)
+        if (customTreeUri.isNotBlank() && hasValidTreeAccess(context, customTreeUri)) {
+            return findSafChildUri(context, Uri.parse(customTreeUri), safeName) != null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return findMediaStoreDownloadUri(context, safeName) != null
+        }
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            SUBFOLDER_NAME
+        )
+        return File(dir, safeName).exists()
+    }
+
+    fun saveTextWithConflictMode(
+        context: Context,
+        text: String,
+        displayName: String,
+        mimeType: String,
+        customTreeUri: String,
+        replaceExisting: Boolean
+    ): SaveResult {
+        val safeName = sanitizeDisplayName(displayName)
+        val effectiveMime = mimeType.ifBlank { "text/plain" }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+
+        if (customTreeUri.isNotBlank() && hasValidTreeAccess(context, customTreeUri)) {
+            val treeUri = Uri.parse(customTreeUri)
+            if (replaceExisting) {
+                val existing = findSafChildUri(context, treeUri, safeName)
+                if (existing != null) {
+                    val wrote = runCatching {
+                        context.contentResolver.openOutputStream(existing, "wt")?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: error("Cannot open output stream")
+                        true
+                    }.getOrDefault(false)
+                    if (wrote) {
+                        return SaveResult(
+                            uri = existing.toString(),
+                            filePath = null,
+                            savedDisplayName = safeName,
+                            usedFallback = false
+                        )
+                    }
+                }
+            }
+            val finalName = if (replaceExisting) safeName else computeUniqueCopyName(context, safeName, customTreeUri)
+            return ByteArrayInputStream(bytes).use { input ->
+                saveStreamToConfiguredFolder(context, input, finalName, effectiveMime, customTreeUri)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (replaceExisting) {
+                val existing = findMediaStoreDownloadUri(context, safeName)
+                if (existing != null) {
+                    val replaced = runCatching {
+                        context.contentResolver.openOutputStream(existing, "wt")?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: error("Cannot open output stream")
+                        true
+                    }.getOrDefault(false)
+                    if (replaced) {
+                        return SaveResult(
+                            uri = existing.toString(),
+                            filePath = null,
+                            savedDisplayName = safeName,
+                            usedFallback = customTreeUri.isNotBlank(),
+                            warningMessage = if (customTreeUri.isNotBlank()) {
+                                "Selected download folder was unavailable. Replaced in $DEFAULT_FOLDER_LABEL instead."
+                            } else null
+                        )
+                    }
+                }
+            }
+            val finalName = if (replaceExisting) safeName else computeUniqueCopyName(context, safeName, "")
+            return ByteArrayInputStream(bytes).use { input ->
+                saveStreamToConfiguredFolder(context, input, finalName, effectiveMime, customTreeUri)
+            }
+        }
+
+        val targetDir = runCatching {
+            val publicDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                SUBFOLDER_NAME
+            )
+            if (publicDir.exists() || publicDir.mkdirs()) publicDir else null
+        }.getOrNull() ?: File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+            SUBFOLDER_NAME
+        ).apply { mkdirs() }
+
+        val dest = if (replaceExisting) File(targetDir, safeName) else uniqueFile(targetDir, safeName)
+        dest.writeBytes(bytes)
+        return SaveResult(
+            uri = Uri.fromFile(dest).toString(),
+            filePath = dest.absolutePath,
+            savedDisplayName = dest.name,
+            usedFallback = customTreeUri.isNotBlank()
+        )
+    }
+
+    private fun computeUniqueCopyName(context: Context, displayName: String, customTreeUri: String): String {
+        val dot = displayName.lastIndexOf('.')
+        val base = if (dot > 0) displayName.substring(0, dot) else displayName
+        val ext = if (dot > 0) displayName.substring(dot) else ""
+        if (!fileExistsInConfiguredFolder(context, displayName, customTreeUri)) return displayName
+        var i = 1
+        while (i < 500) {
+            val candidate = "$base ($i)$ext"
+            if (!fileExistsInConfiguredFolder(context, candidate, customTreeUri)) return candidate
+            i++
+        }
+        return "$base (${System.currentTimeMillis()})$ext"
+    }
+
+    private fun findSafChildUri(context: Context, treeUri: Uri, displayName: String): Uri? = runCatching {
+        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri) ?: return@runCatching null
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            ),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                if (name.equals(displayName, ignoreCase = true)) {
+                    return@runCatching DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                }
+            }
+            null
+        }
+    }.getOrNull()
+
+    private fun findMediaStoreDownloadUri(context: Context, displayName: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val relPath = "${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER_NAME/"
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
+                arrayOf(displayName, relPath),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                } else null
+            }
+        }.getOrNull()
+    }
+
     fun saveStreamToConfiguredFolder(
         context: Context,
         input: InputStream,

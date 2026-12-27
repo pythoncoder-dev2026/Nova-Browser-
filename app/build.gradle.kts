@@ -208,6 +208,7 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   implementation(libs.wireguard.tunnel)
+  implementation(libs.tor.android)
   implementation(libs.zxing.core)
   implementation(libs.play.services.code.scanner)
   implementation(libs.mlkit.translate)

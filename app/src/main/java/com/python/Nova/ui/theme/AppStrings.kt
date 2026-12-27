@@ -76,7 +76,10 @@ data class NovaStrings(
     val exitClearAllData: String,
     val exitCloseOnly: String,
     val onlineLabel: String,
-    val offlineLabel: String
+    val offlineLabel: String,
+    val myWebApps: String,
+    val permissions: String,
+    val textEditor: String
 )
 
 val EnglishStrings = NovaStrings(
@@ -150,7 +153,10 @@ val EnglishStrings = NovaStrings(
     exitClearAllData = "Clear all data",
     exitCloseOnly = "Close",
     onlineLabel = "Online",
-    offlineLabel = "Offline"
+    offlineLabel = "Offline",
+    myWebApps = "My Web Apps",
+    permissions = "Permissions",
+    textEditor = "Text Editor"
 )
 
 val HindiStrings = NovaStrings(
@@ -224,7 +230,10 @@ val HindiStrings = NovaStrings(
     exitClearAllData = "सभी डेटा साफ़ करें",
     exitCloseOnly = "बंद करें",
     onlineLabel = "ऑनलाइन",
-    offlineLabel = "ऑफ़लाइन"
+    offlineLabel = "ऑफ़लाइन",
+    myWebApps = "मेरे वेब ऐप्स",
+    permissions = "अनुमतियाँ",
+    textEditor = "टेक्स्ट एडिटर"
 )
 
 fun stringsFor(language: AppLanguage): NovaStrings = when (language) {

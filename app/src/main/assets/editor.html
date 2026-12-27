@@ -1,0 +1,1223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; font-src https://cdnjs.cloudflare.com data:; img-src data: blob: https:; frame-src 'self' about: blob: data:; connect-src https://cdnjs.cloudflare.com;" />
+  <title>Text Editor</title>
+
+  <!-- CodeMirror 5.65.16 CSS from cdnjs -->
+  <link id="cm-core-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
+  <link id="cm-dark-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
+  <link id="cm-dialog-css" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/dialog/dialog.min.css" />
+
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f4f6fa;
+      --surface-2: #e9edf5;
+      --border: #d5dce6;
+      --text: #18202c;
+      --muted: #5a6577;
+      --accent: #4f46e5;
+      --accent-soft: rgba(79, 70, 229, 0.12);
+      --danger: #dc2626;
+      --success: #059669;
+      --warn: #d97706;
+      --editor-font-size: 14px;
+    }
+
+    body.dark {
+      --bg: #15171e;
+      --surface: #1e212b;
+      --surface-2: #282c38;
+      --border: #343949;
+      --text: #eceff4;
+      --muted: #98a2b3;
+      --accent: #818cf8;
+      --accent-soft: rgba(129, 140, 248, 0.18);
+      --danger: #f87171;
+      --success: #34d399;
+      --warn: #fbbf24;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", sans-serif;
+    }
+
+    #app {
+      display: flex; flex-direction: column; height: 100%; width: 100%;
+    }
+
+    /* Top action toolbar */
+    .topbar {
+      display: flex; align-items: center; gap: 4px;
+      padding: 6px 8px;
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      overflow-x: auto; flex-shrink: 0;
+      scrollbar-width: none;
+    }
+    .topbar::-webkit-scrollbar { display: none; }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      min-height: 36px; min-width: 36px; padding: 0 10px;
+      border: 1px solid transparent; border-radius: 10px;
+      background: transparent; color: var(--text);
+      font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
+    }
+    .btn:active { background: var(--surface-2); }
+    .btn.primary { background: var(--accent); color: #fff; }
+    .btn.outlined { border-color: var(--border); background: var(--bg); }
+    .btn.danger { background: var(--danger); color: #fff; }
+    .btn.icon-only { padding: 0 8px; font-size: 15px; }
+    .btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+    .sep { width: 1px; height: 22px; background: var(--border); flex-shrink: 0; margin: 0 2px; }
+
+    /* Multi-file tabs */
+    .tabbar {
+      display: flex; align-items: center; gap: 4px;
+      padding: 4px 8px 0; background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto; flex-shrink: 0;
+      scrollbar-width: none;
+    }
+    .tabbar::-webkit-scrollbar { display: none; }
+
+    .tab {
+      display: inline-flex; align-items: center; gap: 6px;
+      max-width: 210px; min-height: 34px; padding: 0 10px;
+      border: 1px solid transparent; border-bottom: none;
+      border-radius: 10px 10px 0 0;
+      background: transparent; color: var(--muted);
+      font-size: 12.5px; font-weight: 500; cursor: pointer; flex-shrink: 0;
+    }
+    .tab.active {
+      background: var(--bg); color: var(--text);
+      border-color: var(--border); font-weight: 600;
+    }
+    .tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+    .dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
+    .tab-close {
+      border: none; background: transparent; color: var(--muted);
+      width: 22px; height: 22px; border-radius: 50%; font-size: 14px;
+      line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+      padding: 0; cursor: pointer;
+    }
+    .tab-close:active { background: var(--surface-2); color: var(--danger); }
+
+    /* Banners */
+    .banner {
+      display: none; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 8px 12px; font-size: 12.5px; flex-shrink: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .banner.visible { display: flex; }
+    .banner.error { background: rgba(220, 38, 38, 0.12); color: var(--danger); }
+    .banner.success { background: rgba(5, 150, 105, 0.12); color: var(--success); }
+    .banner.info { background: var(--accent-soft); color: var(--text); }
+    .banner-text { flex: 1; min-width: 160px; }
+
+    /* Settings popover strip */
+    .settings-strip {
+      display: none; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 8px 12px; background: var(--surface-2);
+      border-bottom: 1px solid var(--border); flex-shrink: 0;
+      font-size: 12px;
+    }
+    .settings-strip.visible { display: flex; }
+    .settings-strip select {
+      background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 5px 8px; font-size: 12.5px;
+    }
+    .chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 5px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--bg);
+      color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+    /* Editor area */
+    #editorWrap {
+      position: relative; flex: 1; min-height: 0; overflow: hidden;
+      background: var(--bg);
+    }
+    .CodeMirror {
+      height: 100% !important;
+      width: 100% !important;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: var(--editor-font-size);
+      line-height: 1.5;
+    }
+    #fallbackEditor {
+      display: none; width: 100%; height: 100%; border: none; outline: none; resize: none;
+      padding: 12px; background: var(--bg); color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: var(--editor-font-size); line-height: 1.5;
+    }
+    #fallbackEditor.visible { display: block; }
+
+    /* Status bar */
+    .statusbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 3px 10px; font-size: 11px; color: var(--muted);
+      background: var(--surface); border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    /* Accessory toolbar above keyboard */
+    .keybar {
+      display: flex; align-items: center; gap: 4px;
+      padding: 5px 6px;
+      background: var(--surface); border-top: 1px solid var(--border);
+      overflow-x: auto; flex-shrink: 0;
+      scrollbar-width: none;
+    }
+    .keybar::-webkit-scrollbar { display: none; }
+    .keybtn {
+      min-width: 38px; height: 34px; padding: 0 9px;
+      border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text);
+      font-family: ui-monospace, monospace; font-size: 13.5px; font-weight: 600;
+      flex-shrink: 0; cursor: pointer;
+    }
+    .keybtn:active { background: var(--accent-soft); border-color: var(--accent); }
+
+    /* HTML Preview overlay */
+    #previewOverlay {
+      display: none; position: fixed; inset: 0; z-index: 40;
+      background: var(--bg); flex-direction: column;
+    }
+    #previewOverlay.visible { display: flex; }
+    .preview-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
+    }
+    #previewFrame {
+      flex: 1; width: 100%; border: none; background: #fff;
+    }
+
+    /* Modal dialogs */
+    .modal-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 50;
+      background: rgba(0, 0, 0, 0.5);
+      align-items: center; justify-content: center; padding: 18px;
+    }
+    .modal-backdrop.visible { display: flex; }
+    .modal {
+      width: 100%; max-width: 400px;
+      background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 18px;
+      padding: 18px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.3);
+    }
+    .modal h3 { margin: 0 0 8px; font-size: 16px; }
+    .modal p { margin: 0 0 12px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+    .modal input[type="text"] {
+      width: 100%; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text);
+      font-size: 14px; margin-bottom: 12px; outline: none;
+    }
+    .modal input[type="text"]:focus { border-color: var(--accent); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+
+    /* CodeMirror dialog styling */
+    .CodeMirror-dialog {
+      background: var(--surface) !important;
+      color: var(--text) !important;
+      border-bottom: 1px solid var(--border) !important;
+      font-size: 13px !important;
+      padding: 6px 10px !important;
+    }
+    .CodeMirror-dialog input {
+      background: var(--bg) !important;
+      color: var(--text) !important;
+      border: 1px solid var(--border) !important;
+      border-radius: 6px; padding: 3px 6px;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <!-- Main toolbar -->
+  <div class="topbar">
+    <button class="btn outlined" id="btnNew" title="New file">+ New</button>
+    <button class="btn outlined" id="btnOpen" title="Open file">Open</button>
+    <button class="btn primary" id="btnSaveDownloads" title="Save to Downloads">Save to Downloads</button>
+    <button class="btn outlined" id="btnSaveAs" title="Save As">Save As</button>
+    <button class="btn outlined" id="btnSaveWebApp" title="Save to My Web Apps">To Web Apps</button>
+    <div class="sep"></div>
+    <button class="btn outlined" id="btnPreview" title="Preview HTML">Preview</button>
+    <button class="btn icon-only" id="btnUndo" title="Undo">↶</button>
+    <button class="btn icon-only" id="btnRedo" title="Redo">↷</button>
+    <button class="btn outlined" id="btnFind" title="Find / Replace">Find</button>
+    <button class="btn outlined" id="btnRename" title="Rename tab">Rename</button>
+    <button class="btn outlined" id="btnSettings" title="Editor options">Options</button>
+    <button class="btn icon-only" id="btnTheme" title="Toggle light/dark">◐</button>
+  </div>
+
+  <!-- Tabs -->
+  <div class="tabbar" id="tabbar"></div>
+
+  <!-- CodeMirror offline/error banner -->
+  <div class="banner error" id="cdnErrorBanner">
+    <span class="banner-text" id="cdnErrorText">
+      CodeMirror could not load from cdnjs. Check your connection (or Tor/proxy settings). Basic editor mode is active and your drafts are saved.
+    </span>
+    <button class="btn outlined" id="btnRetryCdn">Retry</button>
+  </div>
+
+  <!-- Save / status toast banner -->
+  <div class="banner success" id="statusBanner">
+    <span class="banner-text" id="statusBannerText"></span>
+    <button class="btn outlined" id="btnOpenSaved" style="display:none;">Open</button>
+    <button class="btn icon-only" id="btnDismissStatus">×</button>
+  </div>
+
+  <!-- Editor options strip -->
+  <div class="settings-strip" id="settingsStrip">
+    <label>Lang:
+      <select id="langSelect">
+        <option value="htmlmixed">HTML</option>
+        <option value="css">CSS</option>
+        <option value="javascript">JavaScript</option>
+        <option value="application/json">JSON</option>
+        <option value="python">Python</option>
+        <option value="text/x-java">Java</option>
+        <option value="text/x-kotlin">Kotlin</option>
+        <option value="xml">XML</option>
+        <option value="markdown">Markdown</option>
+        <option value="null">Plain text</option>
+      </select>
+    </label>
+    <button class="chip" id="optLineNumbers">Lines</button>
+    <button class="chip" id="optWrap">Wrap</button>
+    <button class="chip" id="optBrackets">Brackets</button>
+    <button class="chip" id="optAutoIndent">Auto indent</button>
+    <span style="display:inline-flex;align-items:center;gap:4px;">
+      Size:
+      <button class="chip" id="fontDown">A-</button>
+      <span id="fontSizeLabel">14px</span>
+      <button class="chip" id="fontUp">A+</button>
+    </span>
+  </div>
+
+  <!-- Editor host -->
+  <div id="editorWrap">
+    <textarea id="fallbackEditor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Text editor"></textarea>
+  </div>
+
+  <!-- Compact status bar -->
+  <div class="statusbar">
+    <span id="statusLeft">Ln 1, Col 1</span>
+    <span id="statusCenter">Draft auto-saved</span>
+    <span id="statusRight">HTML</span>
+  </div>
+
+  <!-- Extra keyboard bar -->
+  <div class="keybar" id="keybar">
+    <button class="keybtn" data-insert="  ">Tab</button>
+    <button class="keybtn" data-insert="{"> { </button>
+    <button class="keybtn" data-insert="}"> } </button>
+    <button class="keybtn" data-insert="("> ( </button>
+    <button class="keybtn" data-insert=")"> ) </button>
+    <button class="keybtn" data-insert="["> [ </button>
+    <button class="keybtn" data-insert="]"> ] </button>
+    <button class="keybtn" data-insert="&lt;"> &lt; </button>
+    <button class="keybtn" data-insert="&gt;"> &gt; </button>
+    <button class="keybtn" data-insert="'"> ' </button>
+    <button class="keybtn" data-insert='"'> " </button>
+    <button class="keybtn" data-insert=";"> ; </button>
+    <button class="keybtn" data-insert="="> = </button>
+    <button class="keybtn" data-insert="/"> / </button>
+    <button class="keybtn" data-nav="left">←</button>
+    <button class="keybtn" data-nav="down">↓</button>
+    <button class="keybtn" data-nav="up">↑</button>
+    <button class="keybtn" data-nav="right">→</button>
+  </div>
+</div>
+
+<!-- Sandboxed HTML Preview (sandbox="allow-scripts" ONLY) -->
+<div id="previewOverlay">
+  <div class="preview-bar">
+    <strong id="previewTitle" style="font-size:14px;">HTML Preview (sandboxed)</strong>
+    <div style="display:flex;gap:8px;">
+      <button class="btn outlined" id="btnRefreshPreview">Reload</button>
+      <button class="btn primary" id="btnClosePreview">Close</button>
+    </div>
+  </div>
+  <iframe id="previewFrame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Sandboxed HTML preview"></iframe>
+</div>
+
+<!-- Rename modal -->
+<div class="modal-backdrop" id="renameModal">
+  <div class="modal">
+    <h3>Rename file</h3>
+    <p>Update the file name and extension. Syntax highlighting updates automatically.</p>
+    <input type="text" id="renameInput" placeholder="index.html" autocomplete="off" />
+    <div class="modal-actions">
+      <button class="btn outlined" id="renameCancel">Cancel</button>
+      <button class="btn primary" id="renameConfirm">Rename</button>
+    </div>
+  </div>
+</div>
+
+<!-- Save to Downloads modal -->
+<div class="modal-backdrop" id="saveDlModal">
+  <div class="modal">
+    <h3>Save to Downloads</h3>
+    <p id="saveDlFolderDesc">UTF-8 file will be saved to Downloads/NovaBrowser.</p>
+    <input type="text" id="saveDlInput" placeholder="index.html" autocomplete="off" />
+    <div class="modal-actions">
+      <button class="btn outlined" id="saveDlCancel">Cancel</button>
+      <button class="btn primary" id="saveDlConfirm">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- File exists conflict modal -->
+<div class="modal-backdrop" id="conflictModal">
+  <div class="modal">
+    <h3>File already exists</h3>
+    <p id="conflictMsg">A file with this name already exists in the folder.</p>
+    <div class="modal-actions">
+      <button class="btn outlined" id="conflictCancel">Cancel</button>
+      <button class="btn outlined" id="conflictCopy">Save new copy</button>
+      <button class="btn danger" id="conflictReplace">Replace</button>
+    </div>
+  </div>
+</div>
+
+<!-- Save to My Web Apps modal -->
+<div class="modal-backdrop" id="webAppModal">
+  <div class="modal">
+    <h3>Save to My Web Apps</h3>
+    <p>Saves this file as a private offline web app with its own isolated HTTPS origin.</p>
+    <input type="text" id="webAppNameInput" placeholder="My Web App" autocomplete="off" />
+    <div class="modal-actions">
+      <button class="btn outlined" id="webAppCancel">Cancel</button>
+      <button class="btn primary" id="webAppConfirm">Save app</button>
+    </div>
+  </div>
+</div>
+
+<!-- Unsaved changes warning modal -->
+<div class="modal-backdrop" id="unsavedModal">
+  <div class="modal">
+    <h3>Unsaved changes</h3>
+    <p id="unsavedMsg">This file has unsaved changes. Close it anyway?</p>
+    <div class="modal-actions">
+      <button class="btn outlined" id="unsavedCancel">Keep editing</button>
+      <button class="btn danger" id="unsavedDiscard">Close without saving</button>
+    </div>
+  </div>
+</div>
+
+<!-- CodeMirror 5.65.16 JS (loaded sequentially with failure detection) -->
+<script>
+(function () {
+  "use strict";
+
+  const CM_BASE = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/";
+  const CM_SCRIPTS = [
+    "codemirror.min.js",
+    "mode/xml/xml.min.js",
+    "mode/javascript/javascript.min.js",
+    "mode/css/css.min.js",
+    "mode/htmlmixed/htmlmixed.min.js",
+    "mode/python/python.min.js",
+    "mode/clike/clike.min.js",
+    "mode/markdown/markdown.min.js",
+    "addon/dialog/dialog.min.js",
+    "addon/search/searchcursor.min.js",
+    "addon/search/search.min.js",
+    "addon/search/jump-to-line.min.js",
+    "addon/edit/matchbrackets.min.js",
+    "addon/edit/closebrackets.min.js",
+    "addon/edit/closetag.min.js",
+    "addon/fold/xml-fold.min.js",
+    "addon/selection/active-line.min.js"
+  ];
+
+  const STORAGE_KEY = "nova_text_editor_state_v1";
+  const DEFAULT_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hello Nova</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      margin: 0;
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    .card {
+      padding: 24px 28px;
+      border-radius: 16px;
+      background: #1e293b;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Hello from Nova Text Editor!</h1>
+    <p>Edit this HTML and tap Preview or Save to My Web Apps.</p>
+  </div>
+</body>
+</html>
+`;
+
+  const LANG_LABELS = {
+    "htmlmixed": "HTML",
+    "css": "CSS",
+    "javascript": "JavaScript",
+    "application/json": "JSON",
+    "python": "Python",
+    "text/x-java": "Java",
+    "text/x-kotlin": "Kotlin",
+    "xml": "XML",
+    "markdown": "Markdown",
+    "null": "Plain text"
+  };
+
+  function detectMode(name) {
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    switch (ext) {
+      case "html": case "htm": return "htmlmixed";
+      case "css": return "css";
+      case "js": case "mjs": case "cjs": return "javascript";
+      case "json": case "webmanifest": return "application/json";
+      case "py": return "python";
+      case "java": return "text/x-java";
+      case "kt": case "kts": return "text/x-kotlin";
+      case "xml": case "svg": return "xml";
+      case "md": case "markdown": return "markdown";
+      case "txt": case "log": case "csv": return "null";
+      default: return "null";
+    }
+  }
+
+  function guessMime(name) {
+    const ext = (name.split(".").pop() || "").toLowerCase();
+    switch (ext) {
+      case "html": case "htm": return "text/html";
+      case "css": return "text/css";
+      case "js": case "mjs": return "text/javascript";
+      case "json": return "application/json";
+      case "xml": return "application/xml";
+      case "svg": return "image/svg+xml";
+      case "md": return "text/markdown";
+      case "py": return "text/x-python";
+      case "java": return "text/x-java-source";
+      case "kt": return "text/x-kotlin";
+      default: return "text/plain";
+    }
+  }
+
+  let state = {
+    tabs: [
+      { id: "t1", name: "index.html", content: DEFAULT_HTML, mode: "htmlmixed", dirty: false }
+    ],
+    activeId: "t1",
+    options: {
+      theme: "dark",
+      fontSize: 14,
+      lineNumbers: true,
+      wordWrap: true,
+      matchBrackets: true,
+      autoIndent: true
+    },
+    downloadFolderLabel: "Downloads/NovaBrowser"
+  };
+
+  let cm = null;
+  let cmLoaded = false;
+  let suppressChange = false;
+  let draftTimer = null;
+  let pendingCloseTabId = null;
+  let pendingSaveInfo = null;
+  let lastSavedUri = null;
+  let lastSavedName = null;
+  let reqSeq = 1;
+  const pendingCallbacks = {};
+
+  const fallbackEl = document.getElementById("fallbackEditor");
+  const tabbarEl = document.getElementById("tabbar");
+  const statusLeftEl = document.getElementById("statusLeft");
+  const statusCenterEl = document.getElementById("statusCenter");
+  const statusRightEl = document.getElementById("statusRight");
+  const langSelectEl = document.getElementById("langSelect");
+  const cdnErrorBanner = document.getElementById("cdnErrorBanner");
+  const statusBanner = document.getElementById("statusBanner");
+  const statusBannerText = document.getElementById("statusBannerText");
+  const btnOpenSaved = document.getElementById("btnOpenSaved");
+
+  // Restore auto-saved draft state
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
+        state.tabs = parsed.tabs.map(t => ({
+          id: String(t.id || ("t" + Math.random().toString(36).slice(2, 8))),
+          name: String(t.name || "untitled.txt"),
+          content: String(t.content ?? ""),
+          mode: String(t.mode || detectMode(String(t.name || ""))),
+          dirty: Boolean(t.dirty)
+        }));
+        state.activeId = state.tabs.some(t => t.id === parsed.activeId) ? parsed.activeId : state.tabs[0].id;
+      }
+      if (parsed.options) {
+        state.options = Object.assign({}, state.options, parsed.options);
+      }
+    }
+  } catch (_) {}
+
+  function getActiveTab() {
+    return state.tabs.find(t => t.id === state.activeId) || state.tabs[0];
+  }
+
+  function hasUnsaved() {
+    return state.tabs.some(t => t.dirty);
+  }
+
+  function sendNative(action, payload, cb) {
+    const bridge = window.NovaEditorBridge;
+    if (!bridge || typeof bridge.postMessage !== "function") {
+      if (cb) cb({ status: "error", message: "Editor bridge unavailable." });
+      return;
+    }
+    const id = String(reqSeq++);
+    if (cb) pendingCallbacks[id] = cb;
+    bridge.postMessage(JSON.stringify(Object.assign({ id, action }, payload || {})));
+  }
+
+  window.__novaEditorReceive = function (msg) {
+    try {
+      const data = typeof msg === "string" ? JSON.parse(msg) : msg;
+      if (data.id && pendingCallbacks[data.id]) {
+        const fn = pendingCallbacks[data.id];
+        delete pendingCallbacks[data.id];
+        fn(data);
+        return;
+      }
+      if (data.type === "fileOpened") {
+        openContentAsTab(data.fileName || "opened.txt", data.content || "");
+        showStatus("Opened " + (data.fileName || "file"), "info", false);
+      } else if (data.type === "editorInit") {
+        if (data.downloadFolderLabel) state.downloadFolderLabel = data.downloadFolderLabel;
+        if (typeof data.darkTheme === "boolean" && !localStorage.getItem(STORAGE_KEY)) {
+          state.options.theme = data.darkTheme ? "dark" : "light";
+          applyVisualOptions();
+        }
+      } else if (data.type === "savedAs") {
+        const tab = getActiveTab();
+        if (tab) {
+          tab.dirty = false;
+          if (data.fileName) {
+            tab.name = data.fileName;
+            tab.mode = detectMode(data.fileName);
+          }
+        }
+        lastSavedUri = data.uri || null;
+        lastSavedName = data.fileName || null;
+        persistDrafts();
+        renderTabs();
+        syncLangUi();
+        showStatus("Saved as " + (data.fileName || "file") + (data.location ? " (" + data.location + ")" : ""), "success", Boolean(lastSavedUri));
+      } else if (data.type === "toast") {
+        showStatus(data.message || "", data.kind || "info", false);
+      }
+    } catch (_) {}
+  };
+
+  function persistDrafts() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        tabs: state.tabs,
+        activeId: state.activeId,
+        options: state.options
+      }));
+      statusCenterEl.textContent = hasUnsaved() ? "Draft auto-saved • Unsaved" : "Saved";
+    } catch (_) {
+      statusCenterEl.textContent = "Draft storage full";
+    }
+    sendNative("notifyUnsavedState", { hasUnsaved: hasUnsaved() });
+  }
+
+  function scheduleDraftSave() {
+    statusCenterEl.textContent = "Saving draft…";
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(persistDrafts, 400);
+  }
+
+  function showStatus(text, kind, showOpen) {
+    statusBanner.className = "banner visible " + (kind || "info");
+    statusBannerText.textContent = text;
+    btnOpenSaved.style.display = showOpen ? "inline-flex" : "none";
+  }
+
+  function hideStatus() {
+    statusBanner.className = "banner";
+  }
+
+  function applyVisualOptions() {
+    document.body.classList.toggle("dark", state.options.theme === "dark");
+    document.documentElement.style.setProperty("--editor-font-size", state.options.fontSize + "px");
+    document.getElementById("fontSizeLabel").textContent = state.options.fontSize + "px";
+
+    document.getElementById("optLineNumbers").classList.toggle("on", state.options.lineNumbers);
+    document.getElementById("optWrap").classList.toggle("on", state.options.wordWrap);
+    document.getElementById("optBrackets").classList.toggle("on", state.options.matchBrackets);
+    document.getElementById("optAutoIndent").classList.toggle("on", state.options.autoIndent);
+
+    if (cm) {
+      cm.setOption("theme", state.options.theme === "dark" ? "material-darker" : "default");
+      cm.setOption("lineNumbers", state.options.lineNumbers);
+      cm.setOption("lineWrapping", state.options.wordWrap);
+      cm.setOption("matchBrackets", state.options.matchBrackets);
+      cm.setOption("autoCloseBrackets", state.options.matchBrackets);
+      cm.setOption("smartIndent", state.options.autoIndent);
+      cm.setOption("electricChars", state.options.autoIndent);
+      cm.refresh();
+    }
+  }
+
+  function syncLangUi() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    langSelectEl.value = tab.mode in LANG_LABELS ? tab.mode : "null";
+    statusRightEl.textContent = LANG_LABELS[tab.mode] || "Plain text";
+    if (cm) {
+      cm.setOption("mode", tab.mode === "null" ? null : tab.mode);
+    }
+  }
+
+  function renderTabs() {
+    tabbarEl.innerHTML = "";
+    state.tabs.forEach(tab => {
+      const btn = document.createElement("div");
+      btn.className = "tab" + (tab.id === state.activeId ? " active" : "");
+      btn.setAttribute("role", "tab");
+      btn.onclick = () => switchTab(tab.id);
+
+      const label = document.createElement("span");
+      label.className = "tab-name";
+      label.textContent = tab.name;
+      btn.appendChild(label);
+
+      if (tab.dirty) {
+        const dot = document.createElement("span");
+        dot.className = "dirty-dot";
+        dot.title = "Unsaved changes";
+        btn.appendChild(dot);
+      }
+
+      const close = document.createElement("button");
+      close.className = "tab-close";
+      close.textContent = "×";
+      close.title = "Close tab";
+      close.onclick = (e) => {
+        e.stopPropagation();
+        requestCloseTab(tab.id);
+      };
+      btn.appendChild(close);
+      tabbarEl.appendChild(btn);
+    });
+  }
+
+  function getCurrentValue() {
+    return cm ? cm.getValue() : fallbackEl.value;
+  }
+
+  function setCurrentValue(val) {
+    suppressChange = true;
+    if (cm) {
+      cm.setValue(val);
+      cm.clearHistory();
+    } else {
+      fallbackEl.value = val;
+    }
+    suppressChange = false;
+  }
+
+  function switchTab(id) {
+    const current = getActiveTab();
+    if (current) {
+      current.content = getCurrentValue();
+    }
+    state.activeId = id;
+    const next = getActiveTab();
+    if (next) {
+      setCurrentValue(next.content);
+      syncLangUi();
+    }
+    renderTabs();
+    persistDrafts();
+    updateCursorStatus();
+  }
+
+  function openContentAsTab(name, content) {
+    const current = getActiveTab();
+    if (current) current.content = getCurrentValue();
+    const id = "t" + Date.now() + Math.random().toString(36).slice(2, 5);
+    const mode = detectMode(name);
+    state.tabs.push({ id, name, content, mode, dirty: false });
+    state.activeId = id;
+    setCurrentValue(content);
+    syncLangUi();
+    renderTabs();
+    persistDrafts();
+    updateCursorStatus();
+  }
+
+  function createNewTab() {
+    const n = state.tabs.length + 1;
+    openContentAsTab("untitled-" + n + ".html", "");
+    const t = getActiveTab();
+    if (t) t.dirty = false;
+    renderTabs();
+    persistDrafts();
+    focusEditor();
+  }
+
+  function requestCloseTab(id) {
+    const tab = state.tabs.find(t => t.id === id);
+    if (!tab) return;
+    if (tab.dirty) {
+      pendingCloseTabId = id;
+      document.getElementById("unsavedMsg").textContent =
+        "\"" + tab.name + "\" has unsaved changes. Close it anyway?";
+      document.getElementById("unsavedModal").classList.add("visible");
+      return;
+    }
+    actuallyCloseTab(id);
+  }
+
+  function actuallyCloseTab(id) {
+    if (state.tabs.length <= 1) {
+      const only = state.tabs[0];
+      only.name = "index.html";
+      only.content = "";
+      only.mode = "htmlmixed";
+      only.dirty = false;
+      setCurrentValue("");
+      syncLangUi();
+      renderTabs();
+      persistDrafts();
+      return;
+    }
+    const idx = state.tabs.findIndex(t => t.id === id);
+    state.tabs = state.tabs.filter(t => t.id !== id);
+    if (state.activeId === id) {
+      const next = state.tabs[Math.max(0, idx - 1)];
+      state.activeId = next.id;
+      setCurrentValue(next.content);
+      syncLangUi();
+    }
+    renderTabs();
+    persistDrafts();
+  }
+
+  function updateCursorStatus() {
+    if (cm) {
+      const cur = cm.getCursor();
+      statusLeftEl.textContent = "Ln " + (cur.line + 1) + ", Col " + (cur.ch + 1);
+    } else {
+      const pos = fallbackEl.selectionStart || 0;
+      const before = fallbackEl.value.slice(0, pos).split("\n");
+      statusLeftEl.textContent = "Ln " + before.length + ", Col " + (before[before.length - 1].length + 1);
+    }
+  }
+
+  function focusEditor() {
+    if (cm) cm.focus(); else fallbackEl.focus();
+  }
+
+  function onContentChanged() {
+    if (suppressChange) return;
+    const tab = getActiveTab();
+    if (tab) {
+      tab.content = getCurrentValue();
+      if (!tab.dirty) {
+        tab.dirty = true;
+        renderTabs();
+      }
+    }
+    scheduleDraftSave();
+    updateCursorStatus();
+  }
+
+  // Fallback textarea handler (always kept ready if CDN fails)
+  fallbackEl.addEventListener("input", onContentChanged);
+  fallbackEl.addEventListener("click", updateCursorStatus);
+  fallbackEl.addEventListener("keyup", updateCursorStatus);
+
+  function initCodeMirror() {
+    if (typeof window.CodeMirror === "undefined") {
+      activateFallback();
+      return;
+    }
+    cmLoaded = true;
+    cdnErrorBanner.classList.remove("visible");
+    fallbackEl.classList.remove("visible");
+
+    const tab = getActiveTab();
+    const wrap = document.getElementById("editorWrap");
+    cm = window.CodeMirror(wrap, {
+      value: tab ? tab.content : "",
+      mode: tab && tab.mode !== "null" ? tab.mode : null,
+      theme: state.options.theme === "dark" ? "material-darker" : "default",
+      lineNumbers: state.options.lineNumbers,
+      lineWrapping: state.options.wordWrap,
+      matchBrackets: state.options.matchBrackets,
+      autoCloseBrackets: state.options.matchBrackets,
+      autoCloseTags: true,
+      smartIndent: state.options.autoIndent,
+      electricChars: state.options.autoIndent,
+      styleActiveLine: true,
+      indentUnit: 2,
+      tabSize: 2,
+      inputStyle: "contenteditable",
+      spellcheck: false,
+      autocorrect: false,
+      autocapitalize: false,
+      extraKeys: {
+        "Tab": function (instance) {
+          if (instance.somethingSelected()) instance.indentSelection("add");
+          else instance.replaceSelection("  ", "end");
+        }
+      }
+    });
+    cm.on("change", onContentChanged);
+    cm.on("cursorActivity", updateCursorStatus);
+    applyVisualOptions();
+    syncLangUi();
+    updateCursorStatus();
+  }
+
+  function activateFallback() {
+    cmLoaded = false;
+    cdnErrorBanner.classList.add("visible");
+    const tab = getActiveTab();
+    if (tab) fallbackEl.value = tab.content;
+    fallbackEl.classList.add("visible");
+    applyVisualOptions();
+    updateCursorStatus();
+  }
+
+  function loadScriptsSequentially(index) {
+    if (index >= CM_SCRIPTS.length) {
+      initCodeMirror();
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = CM_BASE + CM_SCRIPTS[index];
+    script.async = true;
+    script.onload = function () { loadScriptsSequentially(index + 1); };
+    script.onerror = function () {
+      if (index === 0) {
+        activateFallback();
+      } else {
+        // Non-critical addon failed; continue loading remaining addons
+        loadScriptsSequentially(index + 1);
+      }
+    };
+    document.head.appendChild(script);
+  }
+
+  document.getElementById("btnRetryCdn").onclick = function () {
+    cdnErrorBanner.classList.remove("visible");
+    if (cm) return;
+    loadScriptsSequentially(0);
+  };
+
+  // Extra keyboard accessory bar (never steals focus from editor)
+  const keybarEl = document.getElementById("keybar");
+  keybarEl.addEventListener("pointerdown", function (e) {
+    const btn = e.target.closest(".keybtn");
+    if (!btn) return;
+    e.preventDefault();
+    const insertText = btn.getAttribute("data-insert");
+    const navDir = btn.getAttribute("data-nav");
+    if (insertText !== null) {
+      if (cm) {
+        cm.replaceSelection(insertText, "end");
+        cm.focus();
+      } else {
+        const s = fallbackEl.selectionStart || 0;
+        const end = fallbackEl.selectionEnd || 0;
+        fallbackEl.value = fallbackEl.value.slice(0, s) + insertText + fallbackEl.value.slice(end);
+        fallbackEl.selectionStart = fallbackEl.selectionEnd = s + insertText.length;
+        onContentChanged();
+        fallbackEl.focus();
+      }
+    } else if (navDir && cm) {
+      const cmdMap = { left: "goCharLeft", right: "goCharRight", up: "goLineUp", down: "goLineDown" };
+      cm.execCommand(cmdMap[navDir]);
+      cm.focus();
+    } else if (navDir) {
+      const pos = fallbackEl.selectionStart || 0;
+      const next = navDir === "left" ? Math.max(0, pos - 1) : navDir === "right" ? Math.min(fallbackEl.value.length, pos + 1) : pos;
+      fallbackEl.selectionStart = fallbackEl.selectionEnd = next;
+      fallbackEl.focus();
+    }
+  });
+
+  // Top bar actions
+  document.getElementById("btnNew").onclick = createNewTab;
+  document.getElementById("btnOpen").onclick = function () {
+    sendNative("openFile", {});
+  };
+  document.getElementById("btnSaveAs").onclick = function () {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.content = getCurrentValue();
+    sendNative("saveAs", {
+      fileName: tab.name || "index.html",
+      mimeType: guessMime(tab.name || "index.html"),
+      content: tab.content
+    });
+  };
+  document.getElementById("btnUndo").onclick = function () { if (cm) cm.undo(); else document.execCommand("undo"); };
+  document.getElementById("btnRedo").onclick = function () { if (cm) cm.redo(); else document.execCommand("redo"); };
+  document.getElementById("btnFind").onclick = function () {
+    if (cm) cm.execCommand("findPersistent");
+    else showStatus("Find/Replace requires CodeMirror loaded from cdnjs.", "info", false);
+  };
+  document.getElementById("btnSettings").onclick = function () {
+    document.getElementById("settingsStrip").classList.toggle("visible");
+  };
+  document.getElementById("btnTheme").onclick = function () {
+    state.options.theme = state.options.theme === "dark" ? "light" : "dark";
+    applyVisualOptions();
+    persistDrafts();
+  };
+  document.getElementById("btnDismissStatus").onclick = hideStatus;
+  document.getElementById("btnOpenSaved").onclick = function () {
+    if (lastSavedUri) {
+      sendNative("openSavedFile", { uri: lastSavedUri, fileName: lastSavedName || "" });
+    }
+  };
+
+  // Options controls
+  langSelectEl.onchange = function () {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.mode = langSelectEl.value;
+    syncLangUi();
+    persistDrafts();
+  };
+  document.getElementById("optLineNumbers").onclick = function () {
+    state.options.lineNumbers = !state.options.lineNumbers; applyVisualOptions(); persistDrafts();
+  };
+  document.getElementById("optWrap").onclick = function () {
+    state.options.wordWrap = !state.options.wordWrap; applyVisualOptions(); persistDrafts();
+  };
+  document.getElementById("optBrackets").onclick = function () {
+    state.options.matchBrackets = !state.options.matchBrackets; applyVisualOptions(); persistDrafts();
+  };
+  document.getElementById("optAutoIndent").onclick = function () {
+    state.options.autoIndent = !state.options.autoIndent; applyVisualOptions(); persistDrafts();
+  };
+  document.getElementById("fontDown").onclick = function () {
+    state.options.fontSize = Math.max(11, state.options.fontSize - 1); applyVisualOptions(); persistDrafts();
+  };
+  document.getElementById("fontUp").onclick = function () {
+    state.options.fontSize = Math.min(26, state.options.fontSize + 1); applyVisualOptions(); persistDrafts();
+  };
+
+  // Rename modal
+  document.getElementById("btnRename").onclick = function () {
+    const tab = getActiveTab();
+    if (!tab) return;
+    document.getElementById("renameInput").value = tab.name;
+    document.getElementById("renameModal").classList.add("visible");
+  };
+  document.getElementById("renameCancel").onclick = function () {
+    document.getElementById("renameModal").classList.remove("visible");
+  };
+  document.getElementById("renameConfirm").onclick = function () {
+    const val = document.getElementById("renameInput").value.trim();
+    const tab = getActiveTab();
+    if (val && tab) {
+      tab.name = val;
+      tab.mode = detectMode(val);
+      renderTabs();
+      syncLangUi();
+      persistDrafts();
+    }
+    document.getElementById("renameModal").classList.remove("visible");
+  };
+
+  // Save to Downloads flow
+  document.getElementById("btnSaveDownloads").onclick = function () {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.content = getCurrentValue();
+    document.getElementById("saveDlInput").value = tab.name || "index.html";
+    document.getElementById("saveDlFolderDesc").textContent =
+      "Saves as UTF-8 to " + state.downloadFolderLabel + ".";
+    document.getElementById("saveDlModal").classList.add("visible");
+  };
+  document.getElementById("saveDlCancel").onclick = function () {
+    document.getElementById("saveDlModal").classList.remove("visible");
+  };
+  document.getElementById("saveDlConfirm").onclick = function () {
+    const tab = getActiveTab();
+    const name = (document.getElementById("saveDlInput").value || "").trim() || "index.html";
+    document.getElementById("saveDlModal").classList.remove("visible");
+    if (!tab) return;
+    tab.name = name;
+    tab.mode = detectMode(name);
+    tab.content = getCurrentValue();
+    syncLangUi();
+    renderTabs();
+    executeSaveToDownloads(name, tab.content, "check");
+  };
+
+  function executeSaveToDownloads(fileName, content, mode) {
+    sendNative("saveToDownloads", {
+      fileName: fileName,
+      content: content,
+      mimeType: guessMime(fileName),
+      mode: mode
+    }, function (res) {
+      if (res.status === "exists") {
+        pendingSaveInfo = { fileName, content };
+        document.getElementById("conflictMsg").textContent =
+          "\"" + fileName + "\" already exists in " + (res.location || state.downloadFolderLabel) +
+          ". Replace it or save a new copy?";
+        document.getElementById("conflictModal").classList.add("visible");
+      } else if (res.status === "saved") {
+        const tab = getActiveTab();
+        if (tab) {
+          tab.dirty = false;
+          if (res.fileName) tab.name = res.fileName;
+        }
+        lastSavedUri = res.uri || null;
+        lastSavedName = res.fileName || fileName;
+        renderTabs();
+        persistDrafts();
+        const extra = res.warning ? " • " + res.warning : "";
+        showStatus(
+          "Saved " + (res.fileName || fileName) + " to " + (res.location || state.downloadFolderLabel) + extra,
+          "success",
+          Boolean(lastSavedUri)
+        );
+      } else {
+        showStatus("Save failed: " + (res.message || "Unknown error"), "error", false);
+      }
+    });
+  }
+
+  document.getElementById("conflictCancel").onclick = function () {
+    pendingSaveInfo = null;
+    document.getElementById("conflictModal").classList.remove("visible");
+  };
+  document.getElementById("conflictCopy").onclick = function () {
+    document.getElementById("conflictModal").classList.remove("visible");
+    if (pendingSaveInfo) {
+      const info = pendingSaveInfo; pendingSaveInfo = null;
+      executeSaveToDownloads(info.fileName, info.content, "copy");
+    }
+  };
+  document.getElementById("conflictReplace").onclick = function () {
+    document.getElementById("conflictModal").classList.remove("visible");
+    if (pendingSaveInfo) {
+      const info = pendingSaveInfo; pendingSaveInfo = null;
+      executeSaveToDownloads(info.fileName, info.content, "replace");
+    }
+  };
+
+  // Save to My Web Apps modal
+  document.getElementById("btnSaveWebApp").onclick = function () {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.content = getCurrentValue();
+    const defaultName = tab.name.replace(/\.[^.]+$/, "").trim() || "My Web App";
+    document.getElementById("webAppNameInput").value = defaultName;
+    document.getElementById("webAppModal").classList.add("visible");
+  };
+  document.getElementById("webAppCancel").onclick = function () {
+    document.getElementById("webAppModal").classList.remove("visible");
+  };
+  document.getElementById("webAppConfirm").onclick = function () {
+    const tab = getActiveTab();
+    const appName = (document.getElementById("webAppNameInput").value || "").trim() || "My Web App";
+    document.getElementById("webAppModal").classList.remove("visible");
+    if (!tab) return;
+    sendNative("saveToMyWebApps", {
+      fileName: tab.name || "index.html",
+      appName: appName,
+      content: tab.content
+    }, function (res) {
+      if (res.status === "saved") {
+        tab.dirty = false;
+        renderTabs();
+        persistDrafts();
+        showStatus("Saved \"" + (res.name || appName) + "\" to My Web Apps.", "success", false);
+      } else {
+        showStatus("Could not save web app: " + (res.message || "Error"), "error", false);
+      }
+    });
+  };
+
+  // Unsaved warning modal
+  document.getElementById("unsavedCancel").onclick = function () {
+    pendingCloseTabId = null;
+    document.getElementById("unsavedModal").classList.remove("visible");
+  };
+  document.getElementById("unsavedDiscard").onclick = function () {
+    document.getElementById("unsavedModal").classList.remove("visible");
+    if (pendingCloseTabId) {
+      const id = pendingCloseTabId; pendingCloseTabId = null;
+      actuallyCloseTab(id);
+    }
+  };
+
+  // Sandboxed HTML preview (allow-scripts ONLY)
+  function renderPreview() {
+    const frame = document.getElementById("previewFrame");
+    const tab = getActiveTab();
+    document.getElementById("previewTitle").textContent = "Preview: " + (tab ? tab.name : "HTML");
+    frame.srcdoc = getCurrentValue();
+  }
+  document.getElementById("btnPreview").onclick = function () {
+    document.getElementById("previewOverlay").classList.add("visible");
+    renderPreview();
+  };
+  document.getElementById("btnRefreshPreview").onclick = renderPreview;
+  document.getElementById("btnClosePreview").onclick = function () {
+    document.getElementById("previewOverlay").classList.remove("visible");
+    document.getElementById("previewFrame").srcdoc = "";
+  };
+
+  // Warn before unloading page with unsaved work
+  window.addEventListener("beforeunload", function (e) {
+    if (hasUnsaved()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  // Boot
+  applyVisualOptions();
+  renderTabs();
+  syncLangUi();
+  sendNative("getEditorState", {});
+  loadScriptsSequentially(0);
+})();
+</script>
+</body>
+</html>

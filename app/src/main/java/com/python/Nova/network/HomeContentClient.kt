@@ -31,6 +31,7 @@ object HomeContentClient {
         "Mozilla/5.0 (Linux; Android 14; Mobile) NovaBrowser/1.0 FeedReader"
 
     private val client = OkHttpClient.Builder()
+        .proxySelector(LocalProxyServer.okHttpProxySelector)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
@@ -39,6 +40,7 @@ object HomeContentClient {
         .build()
 
     private val rssClient = OkHttpClient.Builder()
+        .proxySelector(LocalProxyServer.okHttpProxySelector)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(16, TimeUnit.SECONDS)

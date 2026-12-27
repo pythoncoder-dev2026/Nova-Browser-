@@ -38,6 +38,7 @@ import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewMediaIntegrityApiStatusConfig
 import com.python.Nova.data.db.BlockedElementEntity
 import com.python.Nova.data.db.UserScriptEntity
+import com.python.Nova.editor.NovaEditorConstants
 import com.python.Nova.download.FastDownloadService
 import com.python.Nova.model.BlockKind
 import com.python.Nova.model.DetectedMediaItem
@@ -130,6 +131,9 @@ class WebViewManager(
     @Volatile private var currentAdBlockEnabled: Boolean = true
     @Volatile private var currentSettings: NovaSettings = NovaSettings()
     @Volatile private var currentSiteSettings: SiteSettingsState = SiteSettingsState()
+    @Volatile var webAppInterceptor: ((WebResourceRequest, String?) -> WebResourceResponse?)? = null
+    @Volatile var onEditorMessage: ((tabId: String, rawJson: String, reply: (String) -> Unit) -> Unit)? = null
+    private val editorAssetLoader by lazy { NovaEditorConstants.createAssetLoader(context) }
 
     private val isLowRamDevice: Boolean by lazy {
         runCatching {
@@ -229,6 +233,8 @@ class WebViewManager(
         // Keep window hardware acceleration enabled without forcing an extra offscreen GPU FBO or software layer.
         wv.setLayerType(View.LAYER_TYPE_NONE, null)
         wv.isNestedScrollingEnabled = true
+        wv.isFocusable = true
+        wv.isFocusableInTouchMode = true
         wv.overScrollMode = View.OVER_SCROLL_ALWAYS
         wv.isVerticalScrollBarEnabled = true
         wv.isHorizontalScrollBarEnabled = false
@@ -251,6 +257,34 @@ class WebViewManager(
 
         applySettings(wv, settings, isIncognito)
 
+        // Attach narrow origin-checked message channel ONLY for the internal Text Editor origin.
+        // Websites, iframes, and .webapps.invalid apps never see or reach NovaEditorBridge.
+        if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }.getOrDefault(false)) {
+            runCatching {
+                WebViewCompat.addWebMessageListener(
+                    wv,
+                    NovaEditorConstants.BRIDGE_NAME,
+                    setOf(NovaEditorConstants.EDITOR_ORIGIN)
+                ) { view, message, sourceOrigin, isMainFrame, replyProxy ->
+                    if (!isMainFrame) return@addWebMessageListener
+                    val originStr = sourceOrigin.toString().trimEnd('/')
+                    if (!originStr.equals(NovaEditorConstants.EDITOR_ORIGIN, ignoreCase = true)) {
+                        return@addWebMessageListener
+                    }
+                    val currentUrl = view.url.orEmpty()
+                    if (!NovaEditorConstants.isEditorUrl(currentUrl)) return@addWebMessageListener
+                    val raw = message.data ?: return@addWebMessageListener
+                    onEditorMessage?.invoke(tabId, raw) { responseJson ->
+                        view.post {
+                            if (NovaEditorConstants.isEditorUrl(view.url)) {
+                                runCatching { replyProxy.postMessage(responseJson) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         wv.setDownloadListener(DownloadListener { url, ua, cd, mime, len ->
             runCatching {
                 callbacks.onDownload(
@@ -271,6 +305,10 @@ class WebViewManager(
                 val reqUrl = request.url?.toString() ?: return null
                 val pageHost = currentPageHosts[tabId]
                 val reqHost = AdBlocker.extractHostFast(reqUrl)
+                // Isolated My Web Apps: handle local .webapps.invalid origins directly before ad/LAN filters.
+                webAppInterceptor?.invoke(request, pageHost)?.let { return it }
+                // Isolated Text Editor: serve allowlisted editor.html via WebViewAssetLoader.
+                NovaEditorConstants.interceptEditorRequest(editorAssetLoader, request)?.let { return it }
                 val siteState = currentSiteSettings
 
                 // Local Network Access guard: prevent public pages from probing localhost/LAN IPs.
@@ -417,7 +455,11 @@ class WebViewManager(
                     view?.let { w ->
                         runCatching { callbacks.onNavStateChanged(tabId, w.canGoBack(), w.canGoForward()) }
                         val jsAllowedForHost = currentSiteSettings.isContentEnabled(host, SiteContentType.JAVASCRIPT)
+                        val isIsolatedWebApp = host.endsWith(com.python.Nova.model.WEB_APP_DOMAIN_SUFFIX)
+                        val isInternalEditor = NovaEditorConstants.isEditorHost(host)
                         if (jsAllowedForHost &&
+                            !isIsolatedWebApp &&
+                            !isInternalEditor &&
                             UrlUtils.isSafeNavigableUrl(safeUrl) &&
                             lastInjectedUrl.put(tabId, safeUrl) != safeUrl
                         ) {
@@ -708,11 +750,21 @@ class WebViewManager(
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
-                if (request != null) runCatching { callbacks.onPermissionRequest(request) }
+                if (request == null) return
+                if (currentSettings.torEnabled) {
+                    runCatching { request.deny() }
+                    return
+                }
+                runCatching { callbacks.onPermissionRequest(request) }
             }
 
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-                if (origin != null && callback != null) runCatching { callbacks.onGeolocationPrompt(origin, callback) }
+                if (origin == null || callback == null) return
+                if (currentSettings.torEnabled) {
+                    runCatching { callback.invoke(origin, false, false) }
+                    return
+                }
+                runCatching { callbacks.onGeolocationPrompt(origin, callback) }
             }
         }
 
@@ -756,7 +808,8 @@ class WebViewManager(
             val ss = currentSiteSettings
             val cleanHost = host.lowercase().trim().ifBlank { null }
             val jsEnabled = ss.isContentEnabled(cleanHost, SiteContentType.JAVASCRIPT)
-            val thirdPartyCookiesAllowed = ss.isContentEnabled(cleanHost, SiteContentType.THIRD_PARTY_COOKIES) && !isIncognito
+            val thirdPartyCookiesAllowed = !settings.torEnabled && !isIncognito &&
+                ss.isContentEnabled(cleanHost, SiteContentType.THIRD_PARTY_COOKIES)
             val popupsAllowed = ss.isContentEnabled(cleanHost, SiteContentType.POPUPS_REDIRECTS)
             val soundAllowed = ss.isContentEnabled(cleanHost, SiteContentType.SOUND)
             val siteDataAllowed = ss.isContentEnabled(cleanHost, SiteContentType.ON_DEVICE_SITE_DATA)
@@ -836,6 +889,17 @@ class WebViewManager(
                         )
                     }
                 }
+                if (settings.torEnabled) {
+                    runCatching {
+                        installed.add(
+                            WebViewCompat.addDocumentStartJavaScript(
+                                webView,
+                                WEBRTC_AND_SENSOR_BLOCK_JS,
+                                setOf("*")
+                            )
+                        )
+                    }
+                }
                 if (installed.isNotEmpty()) permScriptHandlers[tabId] = installed
             }
         }
@@ -884,7 +948,7 @@ class WebViewManager(
                 WebSettings.LOAD_DEFAULT
             }
             @Suppress("DEPRECATION")
-            ws.setGeolocationEnabled(true)
+            ws.setGeolocationEnabled(!settings.torEnabled)
             @Suppress("DEPRECATION")
             ws.savePassword = false
             @Suppress("DEPRECATION")
@@ -907,6 +971,16 @@ class WebViewManager(
     }
 
     fun getWebView(tabId: String): WebView? = webViews[tabId]
+
+    fun sendEditorEvent(tabId: String, payloadJson: String) {
+        val wv = webViews[tabId] ?: return
+        wv.post {
+            if (NovaEditorConstants.isEditorUrl(wv.url)) {
+                val safeQuoted = org.json.JSONObject.quote(payloadJson)
+                safeEvalJs(wv, "window.__novaEditorReceive && window.__novaEditorReceive($safeQuoted);")
+            }
+        }
+    }
 
     fun liveTabIds(): Set<String> = webViews.keys.toSet()
 
@@ -1516,6 +1590,33 @@ class WebViewManager(
                 document.querySelectorAll('video,audio').forEach(function(m){m.muted=true;});
                 var op=HTMLMediaElement.prototype.play;
                 HTMLMediaElement.prototype.play=function(){this.muted=true;return op.apply(this,arguments);};
+              }catch(e){}
+            })();
+        """.trimIndent()
+
+        private val WEBRTC_AND_SENSOR_BLOCK_JS = """
+            (function(){
+              if(window.__novaTorGuard)return;window.__novaTorGuard=1;
+              try{
+                var blocked=function(){throw new DOMException('Blocked in Tor mode','NotAllowedError');};
+                ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate'].forEach(function(k){
+                  if(k in window){
+                    try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}catch(e){}
+                  }
+                });
+                if(navigator.mediaDevices){
+                  try{navigator.mediaDevices.getUserMedia=function(){return Promise.reject(new DOMException('Blocked in Tor mode','NotAllowedError'));};}catch(e){}
+                  try{navigator.mediaDevices.enumerateDevices=function(){return Promise.resolve([]);};}catch(e){}
+                }
+                if(navigator.getUserMedia){try{navigator.getUserMedia=function(c,s,e){if(e)e(new DOMException('Blocked in Tor mode','NotAllowedError'));};}catch(e){}}
+                if(navigator.webkitGetUserMedia){try{navigator.webkitGetUserMedia=function(c,s,e){if(e)e(new DOMException('Blocked in Tor mode','NotAllowedError'));};}catch(e){}}
+                if(navigator.geolocation){
+                  try{
+                    navigator.geolocation.getCurrentPosition=function(s,e){if(e)e({code:1,message:'Blocked in Tor mode'});};
+                    navigator.geolocation.watchPosition=function(s,e){if(e)e({code:1,message:'Blocked in Tor mode'});return 0;};
+                  }catch(e){}
+                }
+                if(typeof blocked==='function')void 0;
               }catch(e){}
             })();
         """.trimIndent()

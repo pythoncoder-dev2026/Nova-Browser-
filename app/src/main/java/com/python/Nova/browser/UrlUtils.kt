@@ -33,7 +33,8 @@ object UrlUtils {
                 lower.startsWith("localhost")
             )
         return if (looksLikeUrl) {
-            if (lower.startsWith("localhost")) "http://$input" else "https://$input"
+            val hostPart = input.substringBefore('/').substringBefore(':').lowercase()
+            if (lower.startsWith("localhost") || hostPart.endsWith(".onion")) "http://$input" else "https://$input"
         } else {
             searchEngine.searchUrlTemplate.format(URLEncoder.encode(input, "UTF-8"))
         }

@@ -100,9 +100,22 @@ import com.python.Nova.ui.theme.NovaCyan
 import com.python.Nova.ui.theme.NovaDanger
 import com.python.Nova.ui.theme.NovaEmerald
 import com.python.Nova.ui.theme.NovaIndigoDeep
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -132,14 +145,42 @@ fun HomeScreen(
     indiaStocksState: StocksState = StocksState(),
     usStocksState: StocksState = StocksState(),
     trainStatusState: TrainStatusState = TrainStatusState(),
-    onRefreshWidgets: () -> Unit = {}
+    onRefreshWidgets: () -> Unit = {},
+    onLogoClick: () -> Unit = {}
 ) {
     var showAddDial by remember { mutableStateOf(false) }
     var dialToRemove by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var showCityDialog by remember { mutableStateOf(false) }
     val hasWallpaper = settings.homeWallpaperUri.isNotBlank() && !isIncognito
+    val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                val imeVisible = ViewCompat.getRootWindowInsets(view)
+                    ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                if (imeVisible) {
+                    dismissKeyboard()
+                }
+            }
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { dismissKeyboard() }
+    ) {
         if (hasWallpaper) {
             val context = LocalContext.current
             var wallpaperBitmap by remember(settings.homeWallpaperUri) { mutableStateOf<Bitmap?>(null) }
@@ -195,6 +236,7 @@ fun HomeScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
@@ -211,11 +253,13 @@ fun HomeScreen(
                 ) {
                     Image(
                         painter = painterResource(R.drawable.nova_app_logo),
-                        contentDescription = "Nova Browser logo",
+                        contentDescription = "Nova Browser logo. Tap to play video",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(76.dp)
                             .clip(RoundedCornerShape(22.dp))
+                            .clickable(onClick = onLogoClick)
+                            .testTag("home_logo_video_trigger")
                     )
                     Text(
                         text = if (isIncognito) "Incognito Mode" else "Nova Browser",
@@ -804,7 +848,13 @@ private fun NotesWidgetCard(
     savedText: String,
     onSaveText: (String) -> Unit
 ) {
-    var noteDraft by remember(savedText) { mutableStateOf(savedText) }
+    var isNoteFocused by remember { mutableStateOf(false) }
+    var noteDraft by remember { mutableStateOf(TextFieldValue(savedText, TextRange(savedText.length))) }
+    LaunchedEffect(savedText) {
+        if (!isNoteFocused && noteDraft.text != savedText) {
+            noteDraft = TextFieldValue(savedText, TextRange(savedText.length))
+        }
+    }
 
     Card(
         shape = RoundedCornerShape(22.dp),
@@ -824,15 +874,18 @@ private fun NotesWidgetCard(
             )
             OutlinedTextField(
                 value = noteDraft,
-                onValueChange = {
-                    noteDraft = it
-                    onSaveText(it)
+                onValueChange = { updated ->
+                    noteDraft = updated
+                    onSaveText(updated.text)
                 },
                 placeholder = { Text("Write a quick note…") },
                 minLines = 2,
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                modifier = Modifier.fillMaxWidth().testTag("home_notes_input")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isNoteFocused = it.isFocused }
+                    .testTag("home_notes_input")
             )
         }
     }

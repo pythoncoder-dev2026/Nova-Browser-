@@ -20,6 +20,7 @@ import com.python.Nova.NovaApplication
 import com.python.Nova.R
 import com.python.Nova.logging.DevLogger
 import com.python.Nova.model.NovaSettings
+import com.python.Nova.network.LocalProxyServer
 import com.python.Nova.notification.NovaNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +66,7 @@ class FastDownloadService : Service() {
     @Volatile private var cachedSettings: NovaSettings = NovaSettings()
 
     private val client = OkHttpClient.Builder()
+        .proxySelector(LocalProxyServer.okHttpProxySelector)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)

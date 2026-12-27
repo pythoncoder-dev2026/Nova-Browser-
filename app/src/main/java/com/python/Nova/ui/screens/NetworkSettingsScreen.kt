@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.VpnKey
@@ -33,14 +34,17 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +68,9 @@ import com.python.Nova.model.HealthStatus
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.ProxyProtocol
 import com.python.Nova.model.ProxyStatus
+import com.python.Nova.model.TorBridgeMode
+import com.python.Nova.model.TorConnectionPhase
+import com.python.Nova.model.TorStatus
 import com.python.Nova.model.VpnStatus
 import com.python.Nova.ui.components.SubScreenScaffoldHeader
 import com.python.Nova.ui.theme.JetBrainsMonoFamily
@@ -78,11 +85,18 @@ fun NetworkSettingsScreen(
     whitelist: List<AdWhitelistEntity>,
     proxyStatus: ProxyStatus,
     vpnStatus: VpnStatus,
+    torStatus: TorStatus,
+    torProxyOverrideSupported: Boolean,
     dnsHealth: ConnectionHealth,
     proxyHealth: ConnectionHealth,
     proxyTesting: Boolean,
     proxyTestResult: String?,
     onUpdateSettings: ((NovaSettings) -> NovaSettings) -> Unit,
+    onToggleTor: (Boolean) -> Unit,
+    onSaveTorConfig: (TorBridgeMode, String, String, Boolean) -> Unit,
+    onNewTorIdentity: () -> Unit,
+    onCheckTorConnection: () -> Unit,
+    onClearTorLogs: () -> Unit,
     onAddWhitelist: (String) -> Unit,
     onRemoveWhitelist: (String) -> Unit,
     onSaveAndTestDns: (DnsMode, String) -> Unit,
@@ -102,6 +116,30 @@ fun NetworkSettingsScreen(
     var proxyUserInput by remember(settings.proxyUsername) { mutableStateOf(settings.proxyUsername) }
     var proxyPassInput by remember(settings.proxyPassword) { mutableStateOf(settings.proxyPassword) }
     var wgConfigInput by remember(settings.vpnConfigText) { mutableStateOf(settings.vpnConfigText) }
+    var torBridgeSelection by remember(settings.torBridgeMode) { mutableStateOf(settings.torBridgeMode) }
+    var torCustomBridgesInput by remember(settings.torCustomBridges) { mutableStateOf(settings.torCustomBridges) }
+    var torExitCountryInput by remember(settings.torExitCountry) { mutableStateOf(settings.torExitCountry) }
+    var torAutoConnectInput by remember(settings.torAutoConnect) { mutableStateOf(settings.torAutoConnect) }
+    var showTorLogs by remember { mutableStateOf(false) }
+
+    val torHealth = when {
+        torStatus.phase == TorConnectionPhase.CONNECTED && torStatus.verified -> ConnectionHealth(
+            HealthStatus.CONNECTED,
+            buildString {
+                append("Connected (verified)")
+                if (torStatus.exitIp.isNotBlank()) append(" • Exit ${torStatus.exitIp}")
+            }
+        )
+        torStatus.phase == TorConnectionPhase.ERROR -> ConnectionHealth(
+            HealthStatus.FAILED,
+            torStatus.error?.ifBlank { "Tor connection failed" } ?: "Tor connection failed"
+        )
+        torStatus.phase == TorConnectionPhase.CONNECTING || torStatus.phase == TorConnectionPhase.VERIFYING -> ConnectionHealth(
+            HealthStatus.TESTING,
+            "${torStatus.summary} (${torStatus.bootstrapPercent}%)"
+        )
+        else -> ConnectionHealth(HealthStatus.OFF, if (settings.torEnabled) "Waiting (kill switch active)" else "Off")
+    }
 
     val vpnHealth = when {
         vpnStatus.isConnecting -> ConnectionHealth(HealthStatus.TESTING, vpnStatus.statusText.ifBlank { "Testing tunnel…" })
@@ -120,7 +158,7 @@ fun NetworkSettingsScreen(
         topBar = {
             SubScreenScaffoldHeader(
                 title = "Privacy & Network",
-                subtitle = "Ad Block • DoH • Proxy • WireGuard",
+                subtitle = "Tor • Ad Block • DoH • Proxy • WireGuard",
                 onBack = onBack
             )
         }
@@ -149,6 +187,210 @@ fun NetworkSettingsScreen(
                             )
                             proxyStatus.lastError?.let {
                                 Text("Last error: $it", style = MaterialTheme.typography.labelSmall, color = NovaDanger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Built-in Tor (SOCKS5 + remote DNS + hard kill switch)
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = if (settings.torEnabled) {
+                        BorderStroke(1.dp, if (torStatus.verified && torStatus.phase == TorConnectionPhase.CONNECTED) NovaEmerald else MaterialTheme.colorScheme.primary)
+                    } else null
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Built-in Tor", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "SOCKS5 + remote DNS • Supports .onion",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.torEnabled,
+                                enabled = torProxyOverrideSupported || settings.torEnabled,
+                                onCheckedChange = onToggleTor,
+                                modifier = Modifier.testTag("tor_mode_switch")
+                            )
+                        }
+
+                        if (!torProxyOverrideSupported) {
+                            Text(
+                                "Tor mode is disabled because this device's System WebView does not support PROXY_OVERRIDE.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NovaDanger
+                            )
+                        }
+
+                        ConnectionHealthRow(health = torHealth, testTag = "tor_status_dot")
+
+                        if (torStatus.phase == TorConnectionPhase.CONNECTING || torStatus.phase == TorConnectionPhase.VERIFYING) {
+                            LinearProgressIndicator(
+                                progress = { (torStatus.bootstrapPercent / 100f).coerceIn(0.05f, 1f) },
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+
+                        // Notice: Not Tor Browser
+                        SurfaceNoteCard(
+                            text = "Notice: Nova Browser with built-in Tor is NOT Tor Browser and does not provide the same anonymity or anti-fingerprinting protection. While Tor is on, WebRTC, location, camera, microphone, third-party cookies, and history saving are disabled, and traffic is blocked (kill switch) if Tor drops."
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = onNewTorIdentity,
+                                enabled = settings.torEnabled,
+                                modifier = Modifier.weight(1f).testTag("tor_new_identity_button")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New identity")
+                            }
+                            OutlinedButton(
+                                onClick = onCheckTorConnection,
+                                enabled = settings.torEnabled && !torStatus.checkingConnection,
+                                modifier = Modifier.weight(1f).testTag("tor_check_button")
+                            ) {
+                                if (torStatus.checkingConnection) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Check my Tor")
+                                }
+                            }
+                        }
+
+                        torStatus.checkResult?.let { res ->
+                            Text(
+                                text = res,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = if (res.startsWith("OK:")) NovaEmerald else NovaDanger
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Text("Bridges", style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TorBridgeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = torBridgeSelection == mode,
+                                    onClick = { torBridgeSelection = mode },
+                                    label = { Text(mode.label, maxLines = 1) }
+                                )
+                            }
+                        }
+
+                        if (torBridgeSelection.requiresPtBinary) {
+                            Text(
+                                "${torBridgeSelection.label} requires the optional IPtProxy binary (~20 MB), which is omitted to keep Nova Browser's APK small. Connecting with ${torBridgeSelection.label} will report an error instead of falling back.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NovaDanger
+                            )
+                        }
+
+                        if (torBridgeSelection == TorBridgeMode.CUSTOM) {
+                            OutlinedTextField(
+                                value = torCustomBridgesInput,
+                                onValueChange = { torCustomBridgesInput = it },
+                                label = { Text("Custom bridge lines (one per line)") },
+                                placeholder = { Text("IP:PORT FINGERPRINT") },
+                                minLines = 3,
+                                maxLines = 6,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = torExitCountryInput,
+                            onValueChange = { torExitCountryInput = it.filter(Char::isLetter).lowercase().take(2) },
+                            label = { Text("Exit country (optional, 2-letter code)") },
+                            placeholder = { Text("e.g. de, nl, ch") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-connect on start", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Connects Tor automatically when Nova opens",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = torAutoConnectInput,
+                                onCheckedChange = { torAutoConnectInput = it }
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Button(
+                                onClick = {
+                                    onSaveTorConfig(
+                                        torBridgeSelection,
+                                        torCustomBridgesInput,
+                                        torExitCountryInput,
+                                        torAutoConnectInput
+                                    )
+                                },
+                                modifier = Modifier.testTag("tor_save_config_button")
+                            ) {
+                                Text(if (settings.torEnabled) "Save & Reconnect" else "Save Tor settings")
+                            }
+                            TextButton(onClick = { showTorLogs = !showTorLogs }) {
+                                Text(if (showTorLogs) "Hide logs" else "Tor logs (${torStatus.logs.size})")
+                            }
+                        }
+
+                        if (showTorLogs) {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            "Tor logs (URLs, .onion & IPs redacted)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        TextButton(onClick = onClearTorLogs) {
+                                            Text("Clear")
+                                        }
+                                    }
+                                    if (torStatus.logs.isEmpty()) {
+                                        Text(
+                                            "No logs yet.",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        torStatus.logs.takeLast(25).forEach { line ->
+                                            Text(
+                                                text = line,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -594,6 +836,22 @@ private fun ConnectionHealthRow(
             color = textColor,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SurfaceNoteCard(text: String) {
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(10.dp)
         )
     }
 }

@@ -171,7 +171,9 @@ enum class BrowserScreen {
     PDF_VIEWER,
     CUSTOM_TOOLBAR,
     GESTURES,
-    DEVELOPER_LOGS
+    DEVELOPER_LOGS,
+    MY_WEB_APPS,
+    PERMISSIONS
 }
 
 data class BrowserTab(
@@ -419,6 +421,40 @@ enum class AddressBarPosition(val label: String) {
     BOTTOM("Bottom")
 }
 
+enum class TorBridgeMode(val label: String, val requiresPtBinary: Boolean = false) {
+    NONE("None"),
+    OBFS4("obfs4", requiresPtBinary = true),
+    SNOWFLAKE("Snowflake", requiresPtBinary = true),
+    CUSTOM("Custom")
+}
+
+enum class TorConnectionPhase {
+    OFF,
+    CONNECTING,
+    VERIFYING,
+    CONNECTED,
+    ERROR
+}
+
+data class TorStatus(
+    val phase: TorConnectionPhase = TorConnectionPhase.OFF,
+    val bootstrapPercent: Int = 0,
+    val summary: String = "Off",
+    val verified: Boolean = false,
+    val socksPort: Int = 0,
+    val exitIp: String = "",
+    val exitCountry: String = "",
+    val error: String? = null,
+    val logs: List<String> = emptyList(),
+    val checkingConnection: Boolean = false,
+    val checkResult: String? = null
+) {
+    val isActiveOrConnecting: Boolean
+        get() = phase == TorConnectionPhase.CONNECTING ||
+            phase == TorConnectionPhase.VERIFYING ||
+            phase == TorConnectionPhase.CONNECTED
+}
+
 data class NovaSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val scheduledDarkEnabled: Boolean = false,
@@ -499,7 +535,12 @@ data class NovaSettings(
     val notifyDownloadProgress: Boolean = true,
     val notifyDownloadComplete: Boolean = true,
     val notifyOtherAlerts: Boolean = true,
-    val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP
+    val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP,
+    val torEnabled: Boolean = false,
+    val torAutoConnect: Boolean = false,
+    val torBridgeMode: TorBridgeMode = TorBridgeMode.NONE,
+    val torCustomBridges: String = "",
+    val torExitCountry: String = ""
 ) {
     val effectiveBarAtBottom: Boolean
         get() = oneHandedMode || addressBarPosition == AddressBarPosition.BOTTOM
@@ -519,5 +560,5 @@ data class NovaSettings(
     }
 
     fun webSettingsKey(): String =
-        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled|$blockAdsEnabled|$blockTrackersEnabled|$blockerLevel"
+        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled|$blockAdsEnabled|$blockTrackersEnabled|$blockerLevel|$torEnabled"
 }
