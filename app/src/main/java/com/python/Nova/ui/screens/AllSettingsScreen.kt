@@ -17,9 +17,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Gesture
@@ -42,10 +44,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,14 +61,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
 import com.python.Nova.browser.PageTranslator
 import com.python.Nova.data.db.RssFeedEntity
 import com.python.Nova.download.DownloadStorageHelper
@@ -82,6 +89,7 @@ import com.python.Nova.ui.components.RssFeedListRow
 import com.python.Nova.ui.components.SubScreenScaffoldHeader
 import com.python.Nova.ui.theme.LocalNovaStrings
 import com.python.Nova.ui.theme.NovaDanger
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -131,22 +139,89 @@ fun AllSettingsScreen(
     onBack: () -> Unit
 ) {
     val strings = LocalNovaStrings.current
+    val context = LocalContext.current
+    val isHindiUi = settings.appLanguage == AppLanguage.HINDI
     val scope = rememberCoroutineScope()
     var showAddRss by remember { mutableStateOf(false) }
     var showCityDialog by remember { mutableStateOf(false) }
     var showConfirmClear by remember { mutableStateOf(false) }
     var downloadedModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(false) }
-    var modelsStatus by remember { mutableStateOf<String?>(null) }
+    var downloadingModelCode by remember { mutableStateOf<String?>(null) }
+    var deletingModelCode by remember { mutableStateOf<String?>(null) }
+    var downloadElapsedSeconds by remember { mutableIntStateOf(0) }
+    var modelsError by remember { mutableStateOf<String?>(null) }
+    var modelsInfo by remember { mutableStateOf<String?>(null) }
 
-    fun refreshModels() {
+    LaunchedEffect(downloadingModelCode) {
+        if (downloadingModelCode != null) {
+            downloadElapsedSeconds = 0
+            while (true) {
+                delay(1000L)
+                downloadElapsedSeconds += 1
+            }
+        } else {
+            downloadElapsedSeconds = 0
+        }
+    }
+
+    suspend fun reloadModelsList() {
+        modelsLoading = true
+        PageTranslator.listDownloadedModels(context)
+            .onSuccess { downloadedModels = it }
+            .onFailure { err ->
+                modelsError = PageTranslator.friendlyErrorMessage(err, isHindi = isHindiUi)
+            }
+        modelsLoading = false
+    }
+
+    fun refreshModels(clearMessages: Boolean = true) {
         scope.launch {
-            modelsLoading = true
-            modelsStatus = null
-            PageTranslator.listDownloadedModels()
-                .onSuccess { downloadedModels = it }
-                .onFailure { modelsStatus = it.localizedMessage ?: "Could not load models" }
-            modelsLoading = false
+            if (clearMessages) {
+                modelsError = null
+                modelsInfo = null
+            }
+            reloadModelsList()
+        }
+    }
+
+    fun startDownloadModel(code: String) {
+        if (downloadingModelCode != null || deletingModelCode != null) return
+        scope.launch {
+            downloadingModelCode = code
+            modelsError = null
+            modelsInfo = null
+            PageTranslator.downloadModel(
+                context = context,
+                langCode = code,
+                wifiOnly = settings.translateModelsWifiOnly
+            ).onSuccess {
+                val label = PageTranslator.languageDisplayName(code)
+                modelsInfo = if (isHindiUi) "$label मॉडल डाउनलोड हो गया।" else "$label model downloaded."
+                reloadModelsList()
+            }.onFailure { err ->
+                modelsError = PageTranslator.friendlyErrorMessage(err, isHindi = isHindiUi)
+            }
+            downloadingModelCode = null
+        }
+    }
+
+    fun startDeleteModel(code: String) {
+        if (downloadingModelCode != null || deletingModelCode != null) return
+        scope.launch {
+            deletingModelCode = code
+            modelsError = null
+            modelsInfo = null
+            PageTranslator.deleteDownloadedModel(context, code)
+                .onSuccess {
+                    val label = PageTranslator.languageDisplayName(code)
+                    modelsInfo = if (isHindiUi) "$label मॉडल हटा दिया गया।" else "$label model deleted."
+                    reloadModelsList()
+                }
+                .onFailure { err ->
+                    modelsError = PageTranslator.friendlyErrorMessage(err, isHindi = isHindiUi)
+                }
+            deletingModelCode = null
         }
     }
 
@@ -189,65 +264,162 @@ fun AllSettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "Downloaded translation models",
+                            if (isHindiUi) "डाउनलोड किए गए अनुवाद मॉडल" else "Downloaded translation models",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f)
                         )
-                        if (modelsLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        if (modelsLoading && downloadingModelCode == null && deletingModelCode == null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
                         } else {
                             IconButton(
                                 onClick = { refreshModels() },
+                                enabled = downloadingModelCode == null && deletingModelCode == null,
                                 modifier = Modifier.testTag("refresh_translate_models")
                             ) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "Refresh translation models")
                             }
                         }
                     }
-                    if (!modelsStatus.isNullOrBlank()) {
+                    ToggleRow(
+                        title = if (isHindiUi) "केवल Wi-Fi पर डाउनलोड करें" else "Wi-Fi only",
+                        subtitle = if (isHindiUi) {
+                            "मॉडल (~30 MB) केवल Wi-Fi से जुड़े होने पर डाउनलोड होंगे"
+                        } else {
+                            "Download language models (~30 MB) only when connected to Wi-Fi"
+                        },
+                        checked = settings.translateModelsWifiOnly,
+                        modifier = Modifier.testTag("translate_models_wifi_only_toggle"),
+                        onChange = { v -> onUpdateSettings { it.copy(translateModelsWifiOnly = v) } }
+                    )
+                    if (downloadingModelCode != null) {
+                        val activeName = PageTranslator.languageDisplayName(downloadingModelCode!!)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                if (isHindiUi) {
+                                    "$activeName मॉडल डाउनलोड हो रहा है (~30 MB)… ${downloadElapsedSeconds}s"
+                                } else {
+                                    "Downloading $activeName model (~30 MB)… ${downloadElapsedSeconds}s"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("translate_model_download_progress")
+                            )
+                        }
+                    }
+                    if (!modelsError.isNullOrBlank()) {
                         Text(
-                            modelsStatus!!,
+                            modelsError!!,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("translate_models_error")
+                        )
+                    } else if (!modelsInfo.isNullOrBlank()) {
+                        Text(
+                            modelsInfo!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("translate_models_info")
                         )
                     }
-                    if (downloadedModels.isEmpty() && !modelsLoading) {
-                        Text(
-                            "No language models downloaded. Models download automatically when you translate a page.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        downloadedModels.forEach { code ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                    val modelBusy = downloadingModelCode != null || deletingModelCode != null
+                    val coreCodes = PageTranslator.CORE_MODEL_LANGUAGES
+                    val extraDownloaded = downloadedModels.filterNot { it in coreCodes }
+                    val displayCodes = coreCodes + extraDownloaded
+                    displayCodes.forEach { code ->
+                        val isDownloaded = code in downloadedModels
+                        val isDownloadingThis = downloadingModelCode == code
+                        val isDeletingThis = deletingModelCode == code
+                        val label = PageTranslator.languageDisplayLabel(code)
+                        val name = PageTranslator.languageDisplayName(code)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isDownloaded) Icons.Outlined.CheckCircle else Icons.Outlined.Translate,
+                                contentDescription = null,
+                                tint = if (isDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "${PageTranslator.languageDisplayName(code)} ($code)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f)
+                                    "$label ($code)",
+                                    style = MaterialTheme.typography.bodyMedium
                                 )
-                                IconButton(
-                                    onClick = {
-                                        scope.launch {
-                                            modelsLoading = true
-                                            PageTranslator.deleteDownloadedModel(code)
-                                                .onFailure { modelsStatus = it.localizedMessage ?: "Delete failed" }
-                                            refreshModels()
-                                        }
+                                Text(
+                                    when {
+                                        isDownloadingThis -> if (isHindiUi) "डाउनलोड हो रहा है…" else "Downloading…"
+                                        isDeletingThis -> if (isHindiUi) "हटाया जा रहा है…" else "Deleting…"
+                                        isDownloaded -> if (isHindiUi) "डाउनलोड किया गया • ऑफ़लाइन उपलब्ध" else "Downloaded • Available offline"
+                                        else -> if (isHindiUi) "डाउनलोड नहीं किया गया • ~30 MB" else "Not downloaded • ~30 MB"
                                     },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isDownloadingThis || isDeletingThis) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .padding(12.dp)
+                                        .size(22.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else if (isDownloaded) {
+                                IconButton(
+                                    onClick = { startDeleteModel(code) },
+                                    enabled = !modelBusy && !modelsLoading,
                                     modifier = Modifier.testTag("delete_translate_model_$code")
                                 ) {
                                     Icon(
                                         Icons.Outlined.Delete,
-                                        contentDescription = "Delete ${PageTranslator.languageDisplayName(code)} model",
-                                        tint = NovaDanger
+                                        contentDescription = "Delete $name model",
+                                        tint = if (!modelBusy && !modelsLoading) NovaDanger else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { startDownloadModel(code) },
+                                    enabled = !modelBusy && !modelsLoading,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("download_translate_model_$code")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isHindiUi) "डाउनलोड" else "Download")
                                 }
                             }
                         }
                     }
+                    Text(
+                        if (isHindiUi) {
+                            "मॉडल आपके फ़ोन में निजी रूप से सहेजे जाते हैं। अन्य भाषाएँ पेज अनुवाद करते समय अपने-आप डाउनलोड हो जाती हैं।"
+                        } else {
+                            "Models are stored privately on your device for offline translation. Other languages download automatically when you translate a page."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

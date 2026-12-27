@@ -66,13 +66,31 @@
 }
 -keep class net.freehaven.tor.control.** { *; }
 
-# ML Kit Translate & Language Identification JNI bridges (exact package members).
--keep class com.google.mlkit.nl.translate.internal.** { *; }
--keep class com.google.mlkit.nl.languageid.internal.** { *; }
+# ML Kit Init, Component Discovery, Translate, Language Identification & Play Services Tasks.
+# Required in R8 full mode so MlKitInitProvider and MlKitComponentDiscoveryService resolve all registrars reflectively.
+-keep class com.google.mlkit.common.MlKit { *; }
+-keep class com.google.mlkit.common.MlKitException { *; }
+-keep class com.google.mlkit.common.internal.MlKitInitProvider { *; }
+-keep class com.google.mlkit.common.internal.MlKitComponentDiscoveryService { *; }
 -keep class com.google.mlkit.common.internal.** { *; }
+-keep class com.google.mlkit.common.model.** { *; }
+-keep class com.google.mlkit.common.sdkinternal.** { *; }
+-keep class com.google.mlkit.nl.translate.** { *; }
+-keep class com.google.mlkit.nl.languageid.** { *; }
+-keep class com.google.firebase.components.ComponentRegistrar { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+    *;
+}
+-keep class com.google.firebase.components.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
 -keepclassmembers class com.google.android.gms.common.api.internal.** { *; }
+-keep class com.google.android.datatransport.** { *; }
 -dontwarn com.google.android.gms.**
 -dontwarn com.google.mlkit.**
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.datatransport.**
+-dontwarn javax.inject.**
 
 # AndroidX BiometricPrompt callback classes referenced by framework/compat shims.
 -keepclassmembers class androidx.biometric.BiometricPrompt$CryptoObject {

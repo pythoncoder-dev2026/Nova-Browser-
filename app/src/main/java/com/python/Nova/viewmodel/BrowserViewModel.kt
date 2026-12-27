@@ -3237,8 +3237,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         _translationBannerVisible.value = true
         _translationState.value = TranslationState(isTranslating = true, targetLang = targetLangCode, statusText = "Preparing translation...")
+        val wifiOnly = settings.value.translateModelsWifiOnly
+        val isHindi = settings.value.appLanguage == AppLanguage.HINDI
         viewModelScope.launch {
-            PageTranslator.translateWebViewPage(wv, targetLangCode) { status ->
+            PageTranslator.translateWebViewPage(
+                webView = wv,
+                targetLangCode = targetLangCode,
+                wifiOnly = wifiOnly,
+                isIncognito = tab.isIncognito
+            ) { status ->
                 _translationState.update { it.copy(statusText = status) }
             }.onSuccess { res ->
                 updateTab(tab.id) { it.copy(isTranslated = res.translatedCount > 0) }
@@ -3255,7 +3262,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isTranslating = false,
                     isTranslated = false,
                     targetLang = targetLangCode,
-                    error = "Translation error: ${err.message}"
+                    error = PageTranslator.friendlyErrorMessage(err, isHindi = isHindi)
                 )
             }
         }
