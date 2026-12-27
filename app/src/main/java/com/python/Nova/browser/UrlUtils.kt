@@ -60,6 +60,27 @@ object UrlUtils {
     fun isHttps(url: String): Boolean = url.startsWith("https://", ignoreCase = true)
 
     /**
+     * Converts common mobile-subdomain URLs (m.example.com, mobile.example.com)
+     * to their desktop counterpart (example.com). Returns null if already desktop or non-http(s).
+     */
+    fun toDesktopUrl(url: String?): String? {
+        if (url.isNullOrBlank() || url == NOVA_HOME_URL) return null
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host ?: return null
+        val lowerHost = host.lowercase()
+        val desktopHost = when {
+            lowerHost.startsWith("mobile.") && lowerHost.count { it == '.' } >= 2 -> host.substring(7)
+            lowerHost.startsWith("m.") && lowerHost.count { it == '.' } >= 2 -> host.substring(2)
+            else -> return null
+        }
+        return uri.buildUpon().authority(
+            if (uri.port != -1) "$desktopHost:${uri.port}" else desktopHost
+        ).build().toString()
+    }
+
+    /**
      * Supports simple WebExtension-style URL match patterns
      * (wildcards matching scheme, subdomain, host, and path).
      */

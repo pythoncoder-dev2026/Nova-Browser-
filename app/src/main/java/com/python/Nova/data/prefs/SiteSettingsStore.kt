@@ -3,6 +3,7 @@ package com.python.Nova.data.prefs
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -25,9 +26,25 @@ private val Context.siteSettingsDataStore: DataStore<Preferences> by preferences
 class SiteSettingsStore(private val context: Context) {
 
     private val stateJsonKey = stringPreferencesKey("site_settings_json_v1")
+    private val migratedMobileDefaultKey = booleanPreferencesKey("migrated_mobile_default_v1")
 
     val stateFlow: Flow<SiteSettingsState> = context.siteSettingsDataStore.data.map { prefs ->
         decode(prefs[stateJsonKey].orEmpty())
+    }
+
+    suspend fun migrateMobileDefaultIfNeeded() {
+        context.siteSettingsDataStore.edit { prefs ->
+            if (prefs[migratedMobileDefaultKey] != true) {
+                val current = decode(prefs[stateJsonKey].orEmpty())
+                if (current.contentDefaults[SiteContentType.DESKTOP_SITE.id] == true) {
+                    val updated = current.copy(
+                        contentDefaults = current.contentDefaults + (SiteContentType.DESKTOP_SITE.id to false)
+                    )
+                    prefs[stateJsonKey] = encode(updated)
+                }
+                prefs[migratedMobileDefaultKey] = true
+            }
+        }
     }
 
     suspend fun setPermDefault(type: SitePermType, default: PermDefault) {

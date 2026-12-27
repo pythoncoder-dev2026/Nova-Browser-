@@ -440,6 +440,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             repo.ensureDefaultsSeeded()
+            siteSettingsStore.migrateMobileDefaultIfNeeded()
             // Never auto-add or auto-restore tabs on startup; 0 tabs displays the home page.
             refreshHomeContent()
             refreshWidgets()
@@ -924,10 +925,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             runCatching {
                 val tab = activeTab.value
                 webViewManager.updateTrackedPageUrl(tabId, safeUrl)
+                webViewManager.setTabDesktopMode(tabId, tab.isDesktopMode)
                 val wv = webViewManager.getOrCreate(tabId, tab.isIncognito, settings.value, webViewCallbacks)
                 val ua = resolveUserAgentString(safeUrl, tab.isDesktopMode)
-                if (ua.isNotBlank()) runCatching { wv.settings.userAgentString = ua }
-                runCatching { wv.settings.textZoom = tab.textZoom }
+                val status = effectiveDesktopStatus(tab.copy(url = safeUrl))
+                webViewManager.applyUserAgentAndViewport(wv, ua, status.isActive, tab.textZoom)
                 wv.loadUrl(safeUrl)
             }.onFailure { err ->
                 updateTab(tabId) { it.copy(isLoading = false, networkError = err.message ?: "Unable to load page") }
@@ -1184,13 +1186,72 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         loadUrlInActiveTab(tab.url)
     }
 
+    data class DesktopModeStatus(
+        val isActive: Boolean,
+        val tabToggleOn: Boolean,
+        val sourceLabel: String? = null
+    )
+
+    fun effectiveDesktopStatus(tab: BrowserTab): DesktopModeStatus {
+        val host = UrlUtils.extractHost(tab.url)
+        val siteRule = host?.let { cachedSiteUas[it] }
+        if (siteRule != null) {
+            val isSiteUaDesktop = webViewManager.isDesktopLikeUa(siteRule.userAgentString)
+            return DesktopModeStatus(
+                isActive = isSiteUaDesktop || tab.isDesktopMode,
+                tabToggleOn = tab.isDesktopMode,
+                sourceLabel = if (isSiteUaDesktop) "Custom UA" else if (tab.isDesktopMode) "ON" else null
+            )
+        }
+        val ss = siteSettingsState.value
+        val siteDesktopOverride = if (!host.isNullOrBlank()) ss.getSiteContentOverride(host, SiteContentType.DESKTOP_SITE) else null
+        if (siteDesktopOverride == true) {
+            return DesktopModeStatus(isActive = true, tabToggleOn = tab.isDesktopMode, sourceLabel = "Site")
+        }
+        if (tab.isDesktopMode) {
+            return DesktopModeStatus(isActive = true, tabToggleOn = true, sourceLabel = "ON")
+        }
+        val globalDesktop = if (siteDesktopOverride == null) ss.getContentDefault(SiteContentType.DESKTOP_SITE) else false
+        if (globalDesktop) {
+            return DesktopModeStatus(isActive = true, tabToggleOn = false, sourceLabel = "Default")
+        }
+        val globalUa = resolveUserAgentString(tab.url, false)
+        if (webViewManager.isDesktopLikeUa(globalUa)) {
+            return DesktopModeStatus(isActive = true, tabToggleOn = false, sourceLabel = "Custom UA")
+        }
+        return DesktopModeStatus(isActive = false, tabToggleOn = false, sourceLabel = null)
+    }
+
     fun toggleDesktopMode() {
         val tab = activeTab.value
         val next = !tab.isDesktopMode
-        updateTab(tab.id) { it.copy(isDesktopMode = next) }
-        val ua = resolveUserAgentString(tab.url, next)
-        webViewManager.updateUserAgentAndReload(tab.id, ua, next, tab.textZoom)
-        showMessage(if (next) "Desktop mode enabled" else "Mobile mode enabled")
+        val targetDesktopUrl = if (next) UrlUtils.toDesktopUrl(tab.url) else null
+        val updatedUrl = targetDesktopUrl ?: tab.url
+        updateTab(tab.id) {
+            it.copy(
+                isDesktopMode = next,
+                url = updatedUrl,
+                title = if (targetDesktopUrl != null) UrlUtils.displayHost(updatedUrl) else it.title
+            )
+        }
+        val ua = resolveUserAgentString(updatedUrl, next)
+        val status = effectiveDesktopStatus(tab.copy(isDesktopMode = next, url = updatedUrl))
+        webViewManager.updateUserAgentAndReload(
+            tabId = tab.id,
+            userAgent = ua,
+            isDesktop = next,
+            textZoom = tab.textZoom,
+            effectiveDesktop = status.isActive,
+            navigateToUrl = targetDesktopUrl
+        )
+        val message = when {
+            next && targetDesktopUrl != null -> "Desktop mode enabled (switched to desktop address)"
+            next -> "Desktop mode enabled for this tab"
+            status.isActive && status.sourceLabel == "Site" -> "Tab switch off • Per-site Desktop setting is still active"
+            status.isActive && status.sourceLabel == "Custom UA" -> "Tab switch off • Custom desktop user agent is still active"
+            else -> "Mobile mode enabled"
+        }
+        showMessage(message)
     }
 
     fun setTextZoom(zoom: Int) {

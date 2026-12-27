@@ -31,6 +31,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
@@ -120,6 +121,7 @@ class WebViewManager(
     // Thread-safe snapshots read on Chromium's background thread inside shouldInterceptRequest.
     private val currentPageUrls = ConcurrentHashMap<String, String>()
     private val currentPageHosts = ConcurrentHashMap<String, String>()
+    private val tabDesktopModeById = ConcurrentHashMap<String, Boolean>()
     private val lastAppliedSettingsKey = ConcurrentHashMap<String, String>()
     private val lastInjectedUrl = ConcurrentHashMap<String, String>()
     private val pageStartTimesMs = ConcurrentHashMap<String, Long>()
@@ -383,10 +385,11 @@ class WebViewManager(
                         }
                         val siteDesktopOverride = currentSiteSettings.getSiteContentOverride(host, SiteContentType.DESKTOP_SITE)
                         val globalDesktop = currentSiteSettings.getContentDefault(SiteContentType.DESKTOP_SITE)
-                        val wantDesktop = siteDesktopOverride ?: globalDesktop
-                        val customUa = runCatching { callbacks.getEffectiveUserAgent(targetUrl, wantDesktop) }.getOrDefault("")
-                        runCatching {
-                            view?.settings?.userAgentString = customUa.ifBlank { WebSettings.getDefaultUserAgent(context) }
+                        val tabDesktop = tabDesktopModeById[tabId] == true
+                        val wantDesktop = tabDesktop || (siteDesktopOverride ?: globalDesktop)
+                        val effectiveUa = runCatching { callbacks.getEffectiveUserAgent(targetUrl, tabDesktop) }.getOrDefault("")
+                        if (view != null) {
+                            applyUserAgentAndViewport(view, effectiveUa, wantDesktop || isDesktopLikeUa(effectiveUa))
                         }
                         return@runCatching false
                     }
@@ -416,6 +419,12 @@ class WebViewManager(
                     val host = AdBlocker.extractHostFast(safeUrl).orEmpty()
                     if (view != null && host.isNotBlank()) {
                         applyHostScopedSettings(view, tabId, host, currentSettings, isIncognito)
+                        val siteDesktopOverride = currentSiteSettings.getSiteContentOverride(host, SiteContentType.DESKTOP_SITE)
+                        val globalDesktop = currentSiteSettings.getContentDefault(SiteContentType.DESKTOP_SITE)
+                        val tabDesktop = tabDesktopModeById[tabId] == true
+                        val wantDesktop = tabDesktop || (siteDesktopOverride ?: globalDesktop)
+                        val effectiveUa = runCatching { callbacks.getEffectiveUserAgent(safeUrl, tabDesktop) }.getOrDefault("")
+                        applyUserAgentAndViewport(view, effectiveUa, wantDesktop || isDesktopLikeUa(effectiveUa))
                     }
                     pageStartTimesMs[tabId] = SystemClock.elapsedRealtime()
                     blockedCountsByTab[tabId]?.set(0)
@@ -517,6 +526,17 @@ class WebViewManager(
                             }
                             // 7. Deferred site data usage reporter (never blocks load/scroll)
                             safeEvalJs(w, DATA_USAGE_JS)
+                        }
+                        // Apply 1280px desktop viewport width when desktop mode is active on this page.
+                        if (jsAllowedForHost && !isIsolatedWebApp && !isInternalEditor && UrlUtils.isSafeNavigableUrl(safeUrl)) {
+                            val siteDesktopOverride = if (host.isNotBlank()) currentSiteSettings.getSiteContentOverride(host, SiteContentType.DESKTOP_SITE) else null
+                            val globalDesktop = currentSiteSettings.getContentDefault(SiteContentType.DESKTOP_SITE)
+                            val tabDesktop = tabDesktopModeById[tabId] == true
+                            val effectiveUa = runCatching { callbacks.getEffectiveUserAgent(safeUrl, tabDesktop) }.getOrDefault("")
+                            val effectiveDesktop = tabDesktop || (siteDesktopOverride ?: globalDesktop) || isDesktopLikeUa(effectiveUa)
+                            if (effectiveDesktop) {
+                                safeEvalJs(w, DESKTOP_VIEWPORT_JS)
+                            }
                         }
                     }
                 }
@@ -1094,17 +1114,104 @@ class WebViewManager(
         destroyTab(tabId, isIncognito)
     }
 
-    fun updateUserAgentAndReload(tabId: String, userAgent: String, isDesktop: Boolean, textZoom: Int) {
-        val wv = webViews[tabId] ?: return
-        wv.settings.userAgentString = userAgent.ifBlank { WebSettings.getDefaultUserAgent(context) }
-        wv.settings.useWideViewPort = true
-        wv.settings.loadWithOverviewMode = true
-        wv.settings.textZoom = textZoom
-        if (isDesktop && userAgent.isBlank()) {
-            wv.settings.userAgentString = com.python.Nova.model.UserAgentPreset.DESKTOP_CHROME.userAgent
+    fun setTabDesktopMode(tabId: String, isDesktop: Boolean) {
+        tabDesktopModeById[tabId] = isDesktop
+    }
+
+    fun isDesktopLikeUa(ua: String): Boolean {
+        if (ua.isBlank()) return false
+        val lower = ua.lowercase()
+        val hasMobile = lower.contains("mobile") || lower.contains("android") || lower.contains("iphone")
+        if (hasMobile) return false
+        return lower.contains("windows nt") ||
+            lower.contains("macintosh") ||
+            lower.contains("x11; linux") ||
+            lower.contains("cros")
+    }
+
+    fun applyUserAgentAndViewport(
+        webView: WebView,
+        userAgent: String,
+        useDesktopLayout: Boolean,
+        textZoom: Int? = null
+    ) {
+        runCatching {
+            val ws = webView.settings
+            val defaultMobileUa = WebSettings.getDefaultUserAgent(context)
+            val resolvedUa = when {
+                userAgent.isNotBlank() -> userAgent
+                useDesktopLayout -> com.python.Nova.model.UserAgentPreset.DESKTOP_CHROME.userAgent
+                else -> defaultMobileUa
+            }
+            ws.userAgentString = resolvedUa
+
+            if (WebViewCapabilities.supportsUserAgentMetadata) {
+                runCatching {
+                    val metadata = if (useDesktopLayout) {
+                        val brands = listOf(
+                            UserAgentMetadata.BrandVersion.Builder()
+                                .setBrand("Not A;Brand").setMajorVersion("99").setFullVersion("99.0.0.0").build(),
+                            UserAgentMetadata.BrandVersion.Builder()
+                                .setBrand("Chromium").setMajorVersion("131").setFullVersion("131.0.0.0").build(),
+                            UserAgentMetadata.BrandVersion.Builder()
+                                .setBrand("Google Chrome").setMajorVersion("131").setFullVersion("131.0.0.0").build()
+                        )
+                        UserAgentMetadata.Builder()
+                            .setBrandVersionList(brands)
+                            .setFullVersion("131.0.0.0")
+                            .setPlatform("Windows")
+                            .setPlatformVersion("10.0.0")
+                            .setArchitecture("x86")
+                            .setModel("")
+                            .setMobile(false)
+                            .setBitness(64)
+                            .setWow64(false)
+                            .build()
+                    } else {
+                        UserAgentMetadata.Builder()
+                            .setPlatform("Android")
+                            .setMobile(true)
+                            .build()
+                    }
+                    WebSettingsCompat.setUserAgentMetadata(ws, metadata)
+                }
+            }
+
+            // Mobile relies on the site's <meta name="viewport"> with wide viewport + overview mode and text reflow.
+            // Desktop enables wide 1280px layout (via DESKTOP_VIEWPORT_JS), pinch zoom, and horizontal scrolling.
+            ws.useWideViewPort = true
+            ws.loadWithOverviewMode = true
+            ws.setSupportZoom(true)
+            ws.builtInZoomControls = true
+            ws.displayZoomControls = false
+            webView.isHorizontalScrollBarEnabled = useDesktopLayout
+            if (!useDesktopLayout) {
+                webView.setInitialScale(0)
+            }
+            if (textZoom != null) {
+                ws.textZoom = textZoom
+            }
         }
-        val current = wv.url
-        if (!current.isNullOrBlank() && current != NOVA_HOME_URL) wv.reload()
+    }
+
+    fun updateUserAgentAndReload(
+        tabId: String,
+        userAgent: String,
+        isDesktop: Boolean,
+        textZoom: Int,
+        effectiveDesktop: Boolean = isDesktop || isDesktopLikeUa(userAgent),
+        navigateToUrl: String? = null
+    ) {
+        tabDesktopModeById[tabId] = isDesktop
+        val wv = webViews[tabId] ?: return
+        applyUserAgentAndViewport(wv, userAgent, effectiveDesktop, textZoom)
+        if (!navigateToUrl.isNullOrBlank() && navigateToUrl != NOVA_HOME_URL) {
+            updateTrackedPageUrl(tabId, navigateToUrl)
+            wv.loadUrl(navigateToUrl)
+        } else {
+            val current = wv.url
+            if (!current.isNullOrBlank() && current != NOVA_HOME_URL) wv.reload()
+        }
     }
 
     fun setTextZoom(tabId: String, zoom: Int) {
@@ -1117,6 +1224,7 @@ class WebViewManager(
         promptedJsPerms.removeAll { it.startsWith("$tabId|") }
         currentPageUrls.remove(tabId)
         currentPageHosts.remove(tabId)
+        tabDesktopModeById.remove(tabId)
         lastAppliedSettingsKey.remove(tabId)
         lastInjectedUrl.remove(tabId)
         pageStartTimesMs.remove(tabId)
@@ -1617,6 +1725,21 @@ class WebViewManager(
                   }catch(e){}
                 }
                 if(typeof blocked==='function')void 0;
+              }catch(e){}
+            })();
+        """.trimIndent()
+
+        private val DESKTOP_VIEWPORT_JS = """
+            (function(){
+              try{
+                var w = 1280;
+                var m = document.querySelector('meta[name="viewport"]');
+                if(!m){
+                  m = document.createElement('meta');
+                  m.name = 'viewport';
+                  (document.head || document.documentElement).appendChild(m);
+                }
+                m.setAttribute('content', 'width=' + w + ', user-scalable=yes');
               }catch(e){}
             })();
         """.trimIndent()

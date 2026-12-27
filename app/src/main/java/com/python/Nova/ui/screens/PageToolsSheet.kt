@@ -76,6 +76,8 @@ fun PageToolsSheet(
     autoScrollActive: Boolean,
     cookieBannerHidingEnabled: Boolean,
     detectedMedia: List<DetectedMediaItem>,
+    desktopModeActive: Boolean = activeTab.isDesktopMode,
+    desktopModeSource: String? = null,
     onDismiss: () -> Unit,
     onBookmark: () -> Unit,
     onPrivateBookmark: () -> Unit,
@@ -129,7 +131,17 @@ fun PageToolsSheet(
             val tools = listOf(
                 ToolItem("Bookmark", Icons.Outlined.BookmarkAdd, false, !isHome, onBookmark),
                 ToolItem("Private\nBookmark", Icons.Outlined.Lock, false, !isHome, onPrivateBookmark),
-                ToolItem("Desktop\nMode", Icons.Outlined.DesktopWindows, activeTab.isDesktopMode, true, onToggleDesktop),
+                ToolItem(
+                    label = when {
+                        desktopModeActive && desktopModeSource != null && desktopModeSource != "ON" -> "Desktop\n($desktopModeSource)"
+                        desktopModeActive -> "Desktop\nON"
+                        else -> "Desktop\nOFF"
+                    },
+                    icon = Icons.Outlined.DesktopWindows,
+                    active = desktopModeActive,
+                    enabled = true,
+                    action = onToggleDesktop
+                ),
                 ToolItem("Find in\nPage", Icons.Outlined.FindInPage, false, !isHome, onFindInPage),
                 ToolItem("Element\nBlocker", Icons.Outlined.TouchApp, false, !isHome, onStartElementPicker),
                 ToolItem("Cookie\nHider", Icons.Outlined.Cookie, cookieBannerHidingEnabled, true, onToggleCookieBannerHiding),
@@ -161,8 +173,8 @@ fun PageToolsSheet(
                     row.forEach { item ->
                         ToolTile(item, Modifier.weight(1f)) {
                             item.action()
-                            val keepOpen = item.label in setOf(
-                                "Desktop\nMode", "Read\nAloud", "Stop\nReading", "Cookie\nHider"
+                            val keepOpen = item.label.startsWith("Desktop\n") || item.label in setOf(
+                                "Read\nAloud", "Stop\nReading", "Cookie\nHider"
                             )
                             if (!keepOpen) onDismiss()
                         }

@@ -39,6 +39,9 @@ object WebViewCapabilities {
     val supportsAlgorithmicDarkening: Boolean
         get() = isSupported(WebViewFeature.ALGORITHMIC_DARKENING)
 
+    val supportsUserAgentMetadata: Boolean
+        get() = isSupported(WebViewFeature.USER_AGENT_METADATA)
+
     fun permissionCapability(type: SitePermType): CapabilityStatus = when (type) {
         SitePermType.LOCATION -> CapabilityStatus(
             SupportLevel.FULL,

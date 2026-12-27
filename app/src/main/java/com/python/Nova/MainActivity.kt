@@ -1840,12 +1840,17 @@ private fun NovaBrowserRoot(
 
                 // Page Tools Bottom Sheet
                 if (pageToolsVisible) {
+                    val desktopStatus = remember(activeTab.id, activeTab.url, activeTab.isDesktopMode, siteSettingsState, siteUserAgents, customUserAgents, settings.globalUserAgentId) {
+                        viewModel.effectiveDesktopStatus(activeTab)
+                    }
                     PageToolsSheet(
                         activeTab = activeTab,
                         isSpeaking = isSpeaking,
                         autoScrollActive = autoScrollActive,
                         cookieBannerHidingEnabled = settings.cookieBannerHidingEnabled,
                         detectedMedia = detectedMedia,
+                        desktopModeActive = desktopStatus.isActive,
+                        desktopModeSource = desktopStatus.sourceLabel,
                         onDismiss = { viewModel.openPageTools(false) },
                         onBookmark = { viewModel.toggleBookmarkCurrentPage(false) },
                         onPrivateBookmark = { viewModel.toggleBookmarkCurrentPage(true) },

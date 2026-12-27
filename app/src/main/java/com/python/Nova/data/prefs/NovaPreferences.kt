@@ -99,6 +99,7 @@ class NovaPreferences(private val context: Context) {
         val MIGRATED_WEATHER_NEW_DELHI = booleanPreferencesKey("migrated_weather_new_delhi_v1")
         val MIGRATED_SEARCH_GOOGLE = booleanPreferencesKey("migrated_search_google_v1")
         val MIGRATED_PARALLEL_DOWNLOADS_1 = booleanPreferencesKey("migrated_parallel_downloads_1_v1")
+        val MIGRATED_MOBILE_DEFAULT = booleanPreferencesKey("migrated_mobile_default_v1")
         val BLOCK_ADS_ENABLED = booleanPreferencesKey("block_ads_enabled")
         val BLOCK_TRACKERS_ENABLED = booleanPreferencesKey("block_trackers_enabled")
         val BLOCKER_LEVEL = stringPreferencesKey("blocker_level")
@@ -173,7 +174,16 @@ class NovaPreferences(private val context: Context) {
             blueLightFilterEnabled = p[Keys.BLUE_LIGHT_ENABLED] ?: false,
             blueLightIntensity = p[Keys.BLUE_LIGHT_INTENSITY] ?: 0.25f,
             searchEngine = resolvedEngine,
-            globalUserAgentId = p[Keys.GLOBAL_UA_ID] ?: UserAgentPreset.ANDROID_DEFAULT.id,
+            globalUserAgentId = run {
+                val migratedMobile = p[Keys.MIGRATED_MOBILE_DEFAULT] ?: false
+                val savedUa = p[Keys.GLOBAL_UA_ID]
+                when {
+                    savedUa.isNullOrBlank() -> UserAgentPreset.ANDROID_DEFAULT.id
+                    !migratedMobile && (savedUa == UserAgentPreset.DESKTOP_CHROME.id || savedUa == UserAgentPreset.DESKTOP_FIREFOX.id) ->
+                        UserAgentPreset.ANDROID_DEFAULT.id
+                    else -> savedUa
+                }
+            },
             adBlockEnabled = p[Keys.AD_BLOCK_ENABLED] ?: true,
             blockAdsEnabled = p[Keys.BLOCK_ADS_ENABLED] ?: true,
             blockTrackersEnabled = p[Keys.BLOCK_TRACKERS_ENABLED] ?: true,
@@ -284,6 +294,16 @@ class NovaPreferences(private val context: Context) {
                     p[Keys.MAX_PARALLEL_DOWNLOADS] = 1
                 }
                 p[Keys.MIGRATED_PARALLEL_DOWNLOADS_1] = true
+            }
+            if (p[Keys.MIGRATED_MOBILE_DEFAULT] != true) {
+                val savedUa = p[Keys.GLOBAL_UA_ID]
+                if (savedUa.isNullOrBlank() ||
+                    savedUa == UserAgentPreset.DESKTOP_CHROME.id ||
+                    savedUa == UserAgentPreset.DESKTOP_FIREFOX.id
+                ) {
+                    p[Keys.GLOBAL_UA_ID] = UserAgentPreset.ANDROID_DEFAULT.id
+                }
+                p[Keys.MIGRATED_MOBILE_DEFAULT] = true
             }
         }
     }
