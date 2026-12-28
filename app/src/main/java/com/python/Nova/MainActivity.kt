@@ -509,7 +509,7 @@ private fun NovaBrowserRoot(
     val flightRadarState by viewModel.flightRadarState.collectAsStateWithLifecycle()
     val indiaStocksState by viewModel.indiaStocksState.collectAsStateWithLifecycle()
     val usStocksState by viewModel.usStocksState.collectAsStateWithLifecycle()
-    val trainStatusState by viewModel.trainStatusState.collectAsStateWithLifecycle()
+    val issRadarState by viewModel.issRadarState.collectAsStateWithLifecycle()
     val siteSettingsState by viewModel.siteSettingsState.collectAsStateWithLifecycle()
     val pendingOsPermission by viewModel.pendingOsPermission.collectAsStateWithLifecycle()
     val siteDataStoreEntries by viewModel.siteDataStoreEntries.collectAsStateWithLifecycle()
@@ -1086,7 +1086,10 @@ private fun NovaBrowserRoot(
                                                     flightRadarState = flightRadarState,
                                                     indiaStocksState = indiaStocksState,
                                                     usStocksState = usStocksState,
-                                                    trainStatusState = trainStatusState,
+                                                    issRadarState = issRadarState,
+                                                    isOnHomeScreen = currentScreen == BrowserScreen.BROWSER && drawerState.isClosed,
+                                                    onPollIss = { viewModel.pollIssRadar(forceTrack = false) },
+                                                    onRefreshIss = { viewModel.pollIssRadar(forceTrack = true) },
                                                     onRefreshWidgets = { viewModel.refreshWidgets() },
                                                     onLogoClick = { showLogoVideo = true }
                                                 )
@@ -1451,8 +1454,8 @@ private fun NovaBrowserRoot(
                                 onToggleRssFeed = { f, en -> scope.launch { viewModel.repo.updateRssFeed(f.copy(enabled = en)); viewModel.refreshHomeContent() } },
                                 onDeleteRssFeed = { f -> scope.launch { viewModel.repo.deleteRssFeed(f); viewModel.refreshHomeContent() } },
                                 onUpdateHomeWidgets = { widgets -> viewModel.updateHomeWidgets(widgets) },
-                                onUpdateWidgetConfig = { sk, ins, uss, tk, tn, wz ->
-                                    viewModel.updateWidgetConfig(sk, ins, uss, tk, tn, wz)
+                                onUpdateWidgetConfig = { sk, ins, uss, wz ->
+                                    viewModel.updateWidgetConfig(sk, ins, uss, wz)
                                 },
                                 onOpenDefaultBrowserSettings = { activity.openDefaultBrowserSettings() },
                                 onOpenSitePermissions = { viewModel.navigateTo(BrowserScreen.SITE_PERMISSIONS) },

@@ -298,7 +298,6 @@ class NovaRepository(
             put("homeNotesText", currentSettings.homeNotesText)
             put("indianStockSymbols", currentSettings.indianStockSymbols)
             put("usStockSymbols", currentSettings.usStockSymbols)
-            put("trainNumberInput", currentSettings.trainNumberInput)
             put("worldClockZones", currentSettings.worldClockZones)
             put("maxParallelDownloads", currentSettings.maxParallelDownloads)
             put("notificationsEnabled", currentSettings.notificationsEnabled)
@@ -400,7 +399,6 @@ class NovaRepository(
                     homeNotesText = sObj.optString("homeNotesText", cur.homeNotesText),
                     indianStockSymbols = sObj.optString("indianStockSymbols", cur.indianStockSymbols),
                     usStockSymbols = sObj.optString("usStockSymbols", cur.usStockSymbols),
-                    trainNumberInput = sObj.optString("trainNumberInput", cur.trainNumberInput),
                     worldClockZones = sObj.optString("worldClockZones", cur.worldClockZones),
                     maxParallelDownloads = sObj.optInt("maxParallelDownloads", cur.maxParallelDownloads).coerceIn(1, 6),
                     notificationsEnabled = sObj.optBoolean("notificationsEnabled", cur.notificationsEnabled),

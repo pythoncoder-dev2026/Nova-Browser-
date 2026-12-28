@@ -110,8 +110,6 @@ class NovaPreferences(private val context: Context) {
         val STOCKS_API_KEY = stringPreferencesKey("stocks_api_key_enc")
         val INDIAN_STOCK_SYMBOLS = stringPreferencesKey("indian_stock_symbols")
         val US_STOCK_SYMBOLS = stringPreferencesKey("us_stock_symbols")
-        val TRAIN_API_KEY = stringPreferencesKey("train_api_key_enc")
-        val TRAIN_NUMBER_INPUT = stringPreferencesKey("train_number_input")
         val WORLD_CLOCK_ZONES = stringPreferencesKey("world_clock_zones")
         val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
         val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
@@ -244,8 +242,6 @@ class NovaPreferences(private val context: Context) {
             stocksApiKey = CryptoHelper.decryptSecret(p[Keys.STOCKS_API_KEY] ?: ""),
             indianStockSymbols = p[Keys.INDIAN_STOCK_SYMBOLS] ?: "RELIANCE.BSE,TCS.BSE,INFY.BSE",
             usStockSymbols = p[Keys.US_STOCK_SYMBOLS] ?: "AAPL,GOOGL,MSFT",
-            trainApiKey = CryptoHelper.decryptSecret(p[Keys.TRAIN_API_KEY] ?: ""),
-            trainNumberInput = p[Keys.TRAIN_NUMBER_INPUT] ?: "",
             worldClockZones = p[Keys.WORLD_CLOCK_ZONES] ?: "Asia/Kolkata,America/New_York,Europe/London,Asia/Tokyo",
             downloadFolderUri = p[Keys.DOWNLOAD_FOLDER_URI] ?: "",
             downloadFolderLabel = p[Keys.DOWNLOAD_FOLDER_LABEL] ?: "",
@@ -306,6 +302,16 @@ class NovaPreferences(private val context: Context) {
                     p[Keys.GLOBAL_UA_ID] = UserAgentPreset.ANDROID_DEFAULT.id
                 }
                 p[Keys.MIGRATED_MOBILE_DEFAULT] = true
+            }
+            // Purge legacy removed train status data and widget entry.
+            p.remove(stringPreferencesKey("train_api_key_enc"))
+            p.remove(stringPreferencesKey("train_number_input"))
+            val savedWidgets = p[Keys.HOME_WIDGETS_ORDER]
+            if (!savedWidgets.isNullOrBlank() && savedWidgets.contains("TRAIN_STATUS_INDIA")) {
+                val cleaned = savedWidgets.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != "TRAIN_STATUS_INDIA" }
+                p[Keys.HOME_WIDGETS_ORDER] = if (cleaned.isEmpty()) "NONE" else cleaned.joinToString(",")
             }
         }
     }
@@ -397,8 +403,6 @@ class NovaPreferences(private val context: Context) {
             p[Keys.STOCKS_API_KEY] = CryptoHelper.encryptSecret(next.stocksApiKey)
             p[Keys.INDIAN_STOCK_SYMBOLS] = next.indianStockSymbols
             p[Keys.US_STOCK_SYMBOLS] = next.usStockSymbols
-            p[Keys.TRAIN_API_KEY] = CryptoHelper.encryptSecret(next.trainApiKey)
-            p[Keys.TRAIN_NUMBER_INPUT] = next.trainNumberInput
             p[Keys.WORLD_CLOCK_ZONES] = next.worldClockZones
             p[Keys.DOWNLOAD_FOLDER_URI] = next.downloadFolderUri
             p[Keys.DOWNLOAD_FOLDER_LABEL] = next.downloadFolderLabel

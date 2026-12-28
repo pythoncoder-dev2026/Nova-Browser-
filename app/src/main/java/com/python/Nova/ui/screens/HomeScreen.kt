@@ -84,15 +84,15 @@ import com.python.Nova.browser.UrlUtils
 import com.python.Nova.data.db.SpeedDialEntity
 import com.python.Nova.model.FlightRadarState
 import com.python.Nova.model.HomeWidgetType
+import com.python.Nova.model.IssRadarState
 import com.python.Nova.model.NovaSettings
 import com.python.Nova.model.RssArticle
 import com.python.Nova.model.StocksState
-import com.python.Nova.model.TrainStatusState
 import com.python.Nova.model.WeatherState
 import com.python.Nova.network.FaviconCache
 import com.python.Nova.ui.components.FlightRadarWidgetCard
+import com.python.Nova.ui.components.IssRadarWidgetCard
 import com.python.Nova.ui.components.StocksWidgetCard
-import com.python.Nova.ui.components.TrainStatusWidgetCard
 import com.python.Nova.ui.components.WorldClockWidgetCard
 import com.python.Nova.ui.theme.LocalNovaStrings
 import com.python.Nova.ui.theme.NovaAmber
@@ -103,6 +103,7 @@ import com.python.Nova.ui.theme.NovaIndigoDeep
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
@@ -144,7 +145,10 @@ fun HomeScreen(
     flightRadarState: FlightRadarState = FlightRadarState(),
     indiaStocksState: StocksState = StocksState(),
     usStocksState: StocksState = StocksState(),
-    trainStatusState: TrainStatusState = TrainStatusState(),
+    issRadarState: IssRadarState = IssRadarState(),
+    isOnHomeScreen: Boolean = true,
+    onPollIss: () -> Unit = {},
+    onRefreshIss: () -> Unit = {},
     onRefreshWidgets: () -> Unit = {},
     onLogoClick: () -> Unit = {}
 ) {
@@ -153,6 +157,11 @@ fun HomeScreen(
     var showCityDialog by remember { mutableStateOf(false) }
     val hasWallpaper = settings.homeWallpaperUri.isNotBlank() && !isIncognito
     val listState = rememberLazyListState()
+    val isIssCardVisible by remember(listState) {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.any { it.key == "widget_iss_radar" }
+        }
+    }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val view = LocalView.current
@@ -391,12 +400,18 @@ fun HomeScreen(
                             onOpenSettings = onOpenRssSettings
                         )
                     }
-                    HomeWidgetType.TRAIN_STATUS_INDIA -> item(key = "widget_train_status_india") {
-                        TrainStatusWidgetCard(
-                            state = trainStatusState,
-                            onRefresh = onRefreshWidgets,
-                            onOpenUrl = onOpenUrl,
-                            onOpenSettings = onOpenRssSettings
+                    HomeWidgetType.ISS_RADAR -> item(key = "widget_iss_radar") {
+                        IssRadarWidgetCard(
+                            state = issRadarState,
+                            cityName = settings.weatherCity,
+                            cityLat = settings.weatherLat,
+                            cityLon = settings.weatherLon,
+                            isOnline = isOnline,
+                            isOnHomeScreen = isOnHomeScreen,
+                            isCardVisible = isIssCardVisible,
+                            onPollTick = onPollIss,
+                            onManualRefresh = onRefreshIss,
+                            onOpenUrl = onOpenUrl
                         )
                     }
                     HomeWidgetType.NOTES -> item(key = "widget_notes") {

@@ -111,10 +111,8 @@ fun AllSettingsScreen(
         stocksApiKey: String?,
         indianStockSymbols: String?,
         usStockSymbols: String?,
-        trainApiKey: String?,
-        trainNumberInput: String?,
         worldClockZones: String?
-    ) -> Unit = { _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _ -> },
     onOpenDefaultBrowserSettings: () -> Unit,
     onOpenSitePermissions: () -> Unit,
     onOpenPermissions: () -> Unit = {},
@@ -925,8 +923,6 @@ private fun WidgetDataConfigSection(
         stocksApiKey: String?,
         indianStockSymbols: String?,
         usStockSymbols: String?,
-        trainApiKey: String?,
-        trainNumberInput: String?,
         worldClockZones: String?
     ) -> Unit
 ) {
@@ -934,14 +930,12 @@ private fun WidgetDataConfigSection(
     var stocksKeyInput by remember(settings.stocksApiKey) { mutableStateOf(settings.stocksApiKey) }
     var indiaSymbolsInput by remember(settings.indianStockSymbols) { mutableStateOf(settings.indianStockSymbols) }
     var usSymbolsInput by remember(settings.usStockSymbols) { mutableStateOf(settings.usStockSymbols) }
-    var trainKeyInput by remember(settings.trainApiKey) { mutableStateOf(settings.trainApiKey) }
-    var trainNoInput by remember(settings.trainNumberInput) { mutableStateOf(settings.trainNumberInput) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
         Text("Widget data sources", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
         Text(
-            "Nova never shows fake data. Flight Radar uses OpenSky live airspace. For Stocks and Indian Train Status, enter your own API keys or use the official links on each widget.",
+            "Nova never shows fake data. ISS Radar uses live WhereTheISS.at data (no key needed). Flight Radar uses OpenSky live airspace. For Stocks, enter your own Alpha Vantage API key or use the official links on each widget.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -973,28 +967,12 @@ private fun WidgetDataConfigSection(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        OutlinedTextField(
-            value = trainKeyInput,
-            onValueChange = { trainKeyInput = it },
-            label = { Text("RapidAPI key (Indian Train Status)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = trainNoInput,
-            onValueChange = { trainNoInput = it.filter(Char::isDigit).take(5) },
-            label = { Text("5-digit Indian train number") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
         Button(
             onClick = {
                 onSave(
                     stocksKeyInput.trim(),
                     indiaSymbolsInput.trim(),
                     usSymbolsInput.trim(),
-                    trainKeyInput.trim(),
-                    trainNoInput.trim(),
                     zonesInput.trim()
                 )
             },

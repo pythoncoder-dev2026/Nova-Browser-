@@ -328,7 +328,7 @@ enum class HomeWidgetType(val displayName: String) {
     STOCKS_INDIA("India Stocks"),
     STOCKS_US("US Stocks"),
     FLIGHT_RADAR_INDIA("India Flight Radar"),
-    TRAIN_STATUS_INDIA("India Train Status"),
+    ISS_RADAR("ISS Radar"),
     NOTES("Notes"),
     SPEED_DIAL("Speed Dial"),
     RSS("RSS Feed")
@@ -381,15 +381,27 @@ data class StocksState(
     val updatedAt: Long = 0L
 )
 
-data class TrainStatusState(
+data class IssPoint(
+    val latitude: Double,
+    val longitude: Double,
+    val timestampSec: Long = 0L
+)
+
+data class IssRadarState(
     val isLoading: Boolean = false,
-    val trainNo: String = "",
-    val trainName: String = "",
-    val statusSummary: String = "",
-    val currentStation: String = "",
-    val delayText: String = "",
+    val hasData: Boolean = false,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val altitudeKm: Double = 0.0,
+    val velocityKmh: Double = 0.0,
+    val visibility: String = "",
+    val footprintKm: Double = 0.0,
+    val timestampSec: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val recentPath: List<IssPoint> = emptyList(),
+    val predictedPath: List<IssPoint> = emptyList(),
     val error: String? = null,
-    val needsApiKey: Boolean = false
+    val isOffline: Boolean = false
 )
 
 sealed class RssConnectionState {
@@ -527,8 +539,6 @@ data class NovaSettings(
     val stocksApiKey: String = "",
     val indianStockSymbols: String = "RELIANCE.BSE,TCS.BSE,INFY.BSE",
     val usStockSymbols: String = "AAPL,GOOGL,MSFT",
-    val trainApiKey: String = "",
-    val trainNumberInput: String = "",
     val worldClockZones: String = "Asia/Kolkata,America/New_York,Europe/London,Asia/Tokyo",
     val downloadFolderUri: String = "",
     val downloadFolderLabel: String = "",

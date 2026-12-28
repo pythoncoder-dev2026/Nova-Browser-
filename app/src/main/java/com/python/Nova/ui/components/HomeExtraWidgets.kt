@@ -20,7 +20,6 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ShowChart
-import androidx.compose.material.icons.outlined.Train
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,7 +43,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.python.Nova.model.FlightRadarState
 import com.python.Nova.model.StocksState
-import com.python.Nova.model.TrainStatusState
 import com.python.Nova.network.WidgetsDataClient
 import com.python.Nova.ui.theme.JetBrainsMonoFamily
 import com.python.Nova.ui.theme.NovaDanger
@@ -258,67 +256,6 @@ fun StocksWidgetCard(
                         Spacer(Modifier.width(4.dp))
                         Text(label, style = MaterialTheme.typography.labelMedium)
                     }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun TrainStatusWidgetCard(
-    state: TrainStatusState,
-    onRefresh: () -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().testTag("home_train_status_widget")
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Train, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("India Train Status", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Configure train API key", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onRefresh) {
-                    if (state.isLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Outlined.Refresh, contentDescription = "Refresh train status", modifier = Modifier.size(18.dp))
-                }
-            }
-            if (state.trainName.isNotBlank() && state.error == null) {
-                Text("${state.trainName} (${state.trainNo})", style = MaterialTheme.typography.titleSmall)
-                if (state.currentStation.isNotBlank()) {
-                    Text("Current station: ${state.currentStation} • ${state.delayText}", style = MaterialTheme.typography.bodySmall)
-                }
-                if (state.statusSummary.isNotBlank()) {
-                    Text(state.statusSummary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else if (!state.isLoading) {
-                Text(
-                    text = state.error ?: "No free live Indian Railways API is available. Open official NTES below or add your RapidAPI key in Settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { onOpenUrl("https://enquiry.indianrail.gov.in") }) {
-                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("NTES Live", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(onClick = { onOpenUrl("https://www.irctc.co.in") }) {
-                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("IRCTC", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

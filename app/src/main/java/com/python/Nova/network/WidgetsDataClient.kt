@@ -2,32 +2,55 @@ package com.python.Nova.network
 
 import com.python.Nova.model.FlightInfo
 import com.python.Nova.model.FlightRadarState
+import com.python.Nova.model.IssPoint
+import com.python.Nova.model.IssRadarState
 import com.python.Nova.model.StockQuote
 import com.python.Nova.model.StocksState
-import com.python.Nova.model.TrainStatusState
 import com.python.Nova.model.WorldClockEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Real data fetcher for Home Screen widgets.
  * - World Clock uses exact device ZoneId conversions (no network required).
  * - India Flight Radar uses OpenSky Network anonymous live bounding box over India.
+ * - ISS Radar uses WhereTheISS.at live satellite 25544 API (no API key).
  * - India/US Stocks use Alpha Vantage GLOBAL_QUOTE with the user's own API key.
- * - India Train Status uses RapidAPI liveTrainStatus with the user's own API key.
- * NEVER returns fake or sample data; when keys are missing or APIs fail, returns clear errors
- * so UI can show official links (NSE/BSE/Yahoo Finance, Flightradar24, NTES/IRCTC).
+ * All requests follow Nova DNS, proxy, VPN, and Tor settings via LocalProxyServer.
+ * NEVER returns fake or sample data; when keys are missing or APIs fail, returns clear errors.
  */
 object WidgetsDataClient {
+
+    private const val ISS_SAT_ENDPOINT = "https://api.wheretheiss.at/v1/satellites/25544"
+    private const val ISS_POSITIONS_ENDPOINT = "https://api.wheretheiss.at/v1/satellites/25544/positions"
+
+    private val issClient: OkHttpClient = OkHttpClient.Builder()
+        .proxySelector(LocalProxyServer.okHttpProxySelector)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
     private val dateFmt = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())
@@ -188,73 +211,109 @@ object WidgetsDataClient {
         )
     }
 
-    suspend fun fetchIndiaTrainStatus(
-        apiKey: String,
-        trainNoRaw: String
-    ): TrainStatusState = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        val trainNo = trainNoRaw.trim().filter { it.isDigit() }
-        if (cleanKey.isEmpty()) {
-            return@withContext TrainStatusState(
-                isLoading = false,
-                trainNo = trainNo,
-                needsApiKey = true,
-                error = "No free unauthenticated Indian Railways live API exists. Enter your RapidAPI key in Settings or open official NTES."
-            )
-        }
-        if (trainNo.length < 4) {
-            return@withContext TrainStatusState(
-                isLoading = false,
-                trainNo = trainNo,
-                error = "Enter a valid 5-digit Indian train number in Settings."
-            )
-        }
-        val url = "https://irctc1.p.rapidapi.com/api/v1/liveTrainStatus?trainNo=$trainNo&startDay=1"
-        val res = httpGet(
-            url,
-            headers = mapOf(
-                "X-RapidAPI-Key" to cleanKey,
-                "X-RapidAPI-Host" to "irctc1.p.rapidapi.com"
-            )
-        )
-        if (res.isFailure) {
-            return@withContext TrainStatusState(
-                isLoading = false,
-                trainNo = trainNo,
-                error = res.exceptionOrNull()?.message ?: "Unable to fetch live train status"
-            )
-        }
-        val raw = res.getOrNull().orEmpty()
-        runCatching {
-            val root = JSONObject(raw)
-            val ok = root.optBoolean("status", false)
-            if (!ok) {
-                val msg = root.optString("message", "Train status unavailable")
-                return@runCatching TrainStatusState(
-                    isLoading = false,
-                    trainNo = trainNo,
-                    error = msg
+    suspend fun fetchIssPosition(): Result<IssRadarState> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("$ISS_SAT_ENDPOINT?units=kilometers")
+                .header("Accept", "application/json")
+                .header("User-Agent", "NovaBrowser/1.0 (ISS Radar)")
+                .get()
+                .build()
+            issClient.newCall(req).execute().use { resp ->
+                if (resp.code == 429) {
+                    return@withContext Result.failure(IllegalStateException("ISS API rate limit reached. Waiting before retrying."))
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("ISS service returned HTTP ${resp.code}"))
+                }
+                val body = resp.body?.string()
+                    ?: return@withContext Result.failure(IllegalStateException("Empty response from ISS service"))
+                val json = JSONObject(body)
+                val lat = json.optDouble("latitude", Double.NaN)
+                val lon = json.optDouble("longitude", Double.NaN)
+                val alt = json.optDouble("altitude", Double.NaN)
+                val vel = json.optDouble("velocity", Double.NaN)
+                val footprint = json.optDouble("footprint", Double.NaN)
+                if (lat.isNaN() || lon.isNaN() || alt.isNaN() || vel.isNaN()) {
+                    return@withContext Result.failure(IllegalStateException("Incomplete ISS telemetry received"))
+                }
+                val visibility = json.optString("visibility", "").trim().lowercase(Locale.ROOT)
+                val tsSec = json.optLong("timestamp", System.currentTimeMillis() / 1000L)
+                Result.success(
+                    IssRadarState(
+                        isLoading = false,
+                        hasData = true,
+                        latitude = lat,
+                        longitude = lon,
+                        altitudeKm = alt,
+                        velocityKmh = vel,
+                        visibility = visibility,
+                        footprintKm = if (footprint.isNaN()) 0.0 else footprint.coerceAtLeast(0.0),
+                        timestampSec = tsSec,
+                        updatedAtMillis = System.currentTimeMillis(),
+                        error = null,
+                        isOffline = false
+                    )
                 )
             }
-            val data = root.optJSONObject("data") ?: JSONObject()
-            TrainStatusState(
-                isLoading = false,
-                trainNo = trainNo,
-                trainName = data.optString("train_name", "Train $trainNo"),
-                statusSummary = data.optString("status_as_of", data.optString("new_message", "")),
-                currentStation = data.optString("current_station_name", ""),
-                delayText = data.optInt("delay", 0).let { mins ->
-                    if (mins <= 0) "On time" else "Delayed ${mins}m"
-                },
-                error = null
+        } catch (uhe: UnknownHostException) {
+            Result.failure(
+                IllegalStateException(
+                    if (LocalProxyServer.isTorActive()) "Cannot reach ISS API through Tor. Check Tor connection."
+                    else "Offline or DNS lookup failed for ISS service.",
+                    uhe
+                )
             )
-        }.getOrElse {
-            TrainStatusState(
-                isLoading = false,
-                trainNo = trainNo,
-                error = "Could not parse train status response"
-            )
+        } catch (ste: SocketTimeoutException) {
+            Result.failure(IllegalStateException("Connection timed out reaching ISS service.", ste))
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
+    }
+
+    /**
+     * Fetches real historical or predicted ISS ground-track points using WhereTheISS.at batch endpoint.
+     * Supports up to 10 timestamps per call (API limit). Returns empty list on failure — never fake points.
+     */
+    suspend fun fetchIssTrackPositions(timestampsSec: List<Long>): List<IssPoint> = withContext(Dispatchers.IO) {
+        val batch = timestampsSec.distinct().take(10)
+        if (batch.isEmpty()) return@withContext emptyList()
+        val param = batch.joinToString(",")
+        runCatching {
+            val req = Request.Builder()
+                .url("$ISS_POSITIONS_ENDPOINT?timestamps=$param&units=kilometers")
+                .header("Accept", "application/json")
+                .header("User-Agent", "NovaBrowser/1.0 (ISS Radar)")
+                .get()
+                .build()
+            issClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val body = resp.body?.string() ?: return@use emptyList()
+                val arr = JSONArray(body)
+                val out = mutableListOf<IssPoint>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val lat = obj.optDouble("latitude", Double.NaN)
+                    val lon = obj.optDouble("longitude", Double.NaN)
+                    val ts = obj.optLong("timestamp", 0L)
+                    if (!lat.isNaN() && !lon.isNaN()) {
+                        out.add(IssPoint(latitude = lat, longitude = lon, timestampSec = ts))
+                    }
+                }
+                out.sortedBy { it.timestampSec }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Great-circle surface distance in kilometers between two coordinates using the Haversine formula. */
+    fun haversineDistanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2).pow(2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
+        val c = 2 * atan2(sqrt(a), sqrt((1.0 - a).coerceAtLeast(0.0)))
+        return r * c
     }
 
     private fun httpGet(

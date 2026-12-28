@@ -94,8 +94,9 @@ import com.python.Nova.model.TorStatus
 import com.python.Nova.model.TranslationState
 import com.python.Nova.model.BlockerLevel
 import com.python.Nova.model.FlightRadarState
+import com.python.Nova.model.IssPoint
+import com.python.Nova.model.IssRadarState
 import com.python.Nova.model.StocksState
-import com.python.Nova.model.TrainStatusState
 import com.python.Nova.model.UserAgentPreset
 import com.python.Nova.model.VpnStatus
 import com.python.Nova.model.WeatherState
@@ -235,8 +236,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _usStocksState = MutableStateFlow(StocksState())
     val usStocksState: StateFlow<StocksState> = _usStocksState.asStateFlow()
 
-    private val _trainStatusState = MutableStateFlow(TrainStatusState())
-    val trainStatusState: StateFlow<TrainStatusState> = _trainStatusState.asStateFlow()
+    private val _issRadarState = MutableStateFlow(IssRadarState())
+    val issRadarState: StateFlow<IssRadarState> = _issRadarState.asStateFlow()
+    private var lastIssTrackFetchMs: Long = 0L
+    private var issPollInFlight: Boolean = false
 
     private val _isOnline = MutableStateFlow(false)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -2846,8 +2849,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         stocksApiKey: String? = null,
         indianStockSymbols: String? = null,
         usStockSymbols: String? = null,
-        trainApiKey: String? = null,
-        trainNumberInput: String? = null,
         worldClockZones: String? = null
     ) {
         viewModelScope.launch {
@@ -2856,12 +2857,83 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     stocksApiKey = stocksApiKey ?: cur.stocksApiKey,
                     indianStockSymbols = indianStockSymbols ?: cur.indianStockSymbols,
                     usStockSymbols = usStockSymbols ?: cur.usStockSymbols,
-                    trainApiKey = trainApiKey ?: cur.trainApiKey,
-                    trainNumberInput = trainNumberInput ?: cur.trainNumberInput,
                     worldClockZones = worldClockZones ?: cur.worldClockZones
                 )
             }
             refreshWidgets()
+        }
+    }
+
+    fun pollIssRadar(forceTrack: Boolean = false) {
+        if (issPollInFlight) return
+        issPollInFlight = true
+        viewModelScope.launch {
+            try {
+                if (!_isOnline.value) {
+                    _issRadarState.update {
+                        it.copy(
+                            isLoading = false,
+                            isOffline = true,
+                            error = "Offline — connect to the internet or check DNS/Proxy/VPN/Tor settings."
+                        )
+                    }
+                    return@launch
+                }
+                _issRadarState.update {
+                    if (!it.hasData) it.copy(isLoading = true, error = null, isOffline = false)
+                    else it.copy(isOffline = false)
+                }
+                val liveRes = WidgetsDataClient.fetchIssPosition()
+                if (liveRes.isFailure) {
+                    val msg = liveRes.exceptionOrNull()?.message ?: "Unable to fetch live ISS data."
+                    _issRadarState.update { cur ->
+                        cur.copy(isLoading = false, error = msg)
+                    }
+                    return@launch
+                }
+                val live = liveRes.getOrThrow()
+                val nowMs = System.currentTimeMillis()
+                val needTrack = forceTrack ||
+                    _issRadarState.value.predictedPath.isEmpty() ||
+                    _issRadarState.value.recentPath.size < 4 ||
+                    (nowMs - lastIssTrackFetchMs) >= 180_000L
+
+                var recentPath = _issRadarState.value.recentPath
+                var predictedPath = _issRadarState.value.predictedPath
+                if (needTrack) {
+                    lastIssTrackFetchMs = nowMs
+                    val baseSec = live.timestampSec
+                    // Real past track (~45 min behind in 5-min steps, 9 points) + current
+                    val pastTimestamps = (9 downTo 1).map { step -> baseSec - step * 300L }
+                    val pastPoints = WidgetsDataClient.fetchIssTrackPositions(pastTimestamps)
+                    if (pastPoints.isNotEmpty()) {
+                        val merged = (pastPoints + recentPath).distinctBy { it.timestampSec }.sortedBy { it.timestampSec }
+                        recentPath = merged.takeLast(120)
+                    }
+                    // Real predicted track (~45 min ahead in 5-min steps, 9 points) + current
+                    val futureTimestamps = (1..9).map { step -> baseSec + step * 300L }
+                    val futurePoints = WidgetsDataClient.fetchIssTrackPositions(futureTimestamps)
+                    if (futurePoints.isNotEmpty()) {
+                        predictedPath = (listOf(IssPoint(live.latitude, live.longitude, live.timestampSec)) + futurePoints)
+                            .distinctBy { it.timestampSec }
+                            .sortedBy { it.timestampSec }
+                    }
+                }
+                val currentPoint = IssPoint(live.latitude, live.longitude, live.timestampSec)
+                val updatedRecent = if (recentPath.lastOrNull()?.timestampSec == currentPoint.timestampSec) {
+                    recentPath
+                } else {
+                    (recentPath + currentPoint).takeLast(120)
+                }
+                _issRadarState.value = live.copy(
+                    recentPath = updatedRecent,
+                    predictedPath = predictedPath,
+                    error = null,
+                    isOffline = false
+                )
+            } finally {
+                issPollInFlight = false
+            }
         }
     }
 
@@ -2889,12 +2961,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     defaultCurrency = "$"
                 )
             }
-            if (HomeWidgetType.TRAIN_STATUS_INDIA in enabled) {
-                _trainStatusState.update { it.copy(isLoading = true, error = null) }
-                _trainStatusState.value = WidgetsDataClient.fetchIndiaTrainStatus(
-                    apiKey = s.trainApiKey,
-                    trainNoRaw = s.trainNumberInput
-                )
+            if (HomeWidgetType.ISS_RADAR in enabled) {
+                pollIssRadar(forceTrack = true)
             }
         }
     }
