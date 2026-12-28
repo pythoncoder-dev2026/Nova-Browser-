@@ -1,4 +1,4 @@
-name: Build Signed APK
+name: Build APK
 
 on:
   push:
@@ -30,18 +30,17 @@ jobs:
         with:
           gradle-version: 9.3.1
 
-      - name: Load signing key from secrets
-        env:
-          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+      - name: Make temporary signing key
         run: |
           set -euo pipefail
-          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "Add KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets."; exit 1
-          fi
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          SHA=$(keytool -list -v -keystore "$RUNNER_TEMP/release.jks" -alias nova \
-            -storepass "$KS_PASS" | awk '/SHA256:/ && !s {s=$2} END {print s}')
+          PASS=$(openssl rand -hex 24)
+          echo "::add-mask::$PASS"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/temp.jks" -alias nova \
+            -keyalg RSA -keysize 2048 -validity 36500 \
+            -storepass "$PASS" -keypass "$PASS" -dname "CN=Nova Browser"
+          SHA=$(keytool -list -v -keystore "$RUNNER_TEMP/temp.jks" -alias nova \
+            -storepass "$PASS" | awk '/SHA256:/ && !s {s=$2} END {print s}')
+          echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
           echo "EXPECTED_CERT_SHA256=$SHA" >> "$GITHUB_ENV"
 
       - name: Build APK
@@ -57,13 +56,12 @@ jobs:
       - name: Sign and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
           "$BT/zipalign" -f -p 4 "$APK" aligned.apk
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias nova \
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/temp.jks" --ks-key-alias nova \
             --ks-pass env:KS_PASS --key-pass env:KS_PASS \
             --out NovaBrowser.apk aligned.apk
           TAG="v$APP_VERSION"
@@ -71,6 +69,6 @@ jobs:
             gh release upload "$TAG" NovaBrowser.apk --clobber
           else
             gh release create "$TAG" NovaBrowser.apk --target "$GITHUB_SHA" \
-              --title "Nova Browser $APP_VERSION" --notes "Signed release APK"
+              --title "Nova Browser $APP_VERSION" --notes "APK signed with a temporary key"
           fi
-          rm -f "$RUNNER_TEMP/release.jks"
+          rm -f "$RUNNER_TEMP/temp.jks"
