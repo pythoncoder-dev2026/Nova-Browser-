@@ -12,6 +12,9 @@ concurrency:
   group: apk-build
   cancel-in-progress: false
 
+env:
+  APP_VERSION: "1.0.0"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,38 +30,24 @@ jobs:
         with:
           gradle-version: 9.3.1
 
-      - name: Load or create keystore
+      - name: Load signing key from secrets
         env:
-          PRIVATE: ${{ github.event.repository.private }}
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ "$PRIVATE" != "true" ]; then echo "Repo must be private."; exit 1; fi
-
-          if [ ! -f signing/release.jks ]; then
-            mkdir -p signing
-            openssl rand -hex 24 > signing/password.txt
-            PASS=$(cat signing/password.txt)
-            keytool -genkeypair -keystore signing/release.jks -alias nova \
-              -keyalg RSA -keysize 4096 -validity 36500 \
-              -storepass "$PASS" -keypass "$PASS" -dname "CN=Nova Browser"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f signing/release.jks signing/password.txt
-            git commit -m "Add signing keystore"
-            git push origin "HEAD:$GITHUB_REF_NAME"
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "Add KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets."; exit 1
           fi
-
-          PASS=$(cat signing/password.txt)
-          echo "::add-mask::$PASS"
-          SHA=$(keytool -list -v -keystore signing/release.jks -alias nova -storepass "$PASS" \
-            | awk '/SHA256:/ && !s {s=$2} END {print s}')
-          echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          SHA=$(keytool -list -v -keystore "$RUNNER_TEMP/release.jks" -alias nova \
+            -storepass "$KS_PASS" | awk '/SHA256:/ && !s {s=$2} END {print s}')
           echo "EXPECTED_CERT_SHA256=$SHA" >> "$GITHUB_ENV"
 
       - name: Build APK
         run: |
           export VERSION_CODE="$GITHUB_RUN_NUMBER"
-          export VERSION_NAME="1.0.$GITHUB_RUN_NUMBER"
+          export VERSION_NAME="$APP_VERSION"
           if [ -f gradlew ]; then
             chmod +x gradlew && ./gradlew assembleRelease --no-daemon
           else
@@ -68,13 +57,20 @@ jobs:
       - name: Sign and publish
         env:
           GH_TOKEN: ${{ github.token }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
           "$BT/zipalign" -f -p 4 "$APK" aligned.apk
-          "$BT/apksigner" sign --ks signing/release.jks --ks-key-alias nova \
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias nova \
             --ks-pass env:KS_PASS --key-pass env:KS_PASS \
             --out NovaBrowser.apk aligned.apk
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}" NovaBrowser.apk \
-            --title "Nova Browser 1.0.${GITHUB_RUN_NUMBER}" --notes "Signed release APK"
+          TAG="v$APP_VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" NovaBrowser.apk --clobber
+          else
+            gh release create "$TAG" NovaBrowser.apk --target "$GITHUB_SHA" \
+              --title "Nova Browser $APP_VERSION" --notes "Signed release APK"
+          fi
+          rm -f "$RUNNER_TEMP/release.jks"
