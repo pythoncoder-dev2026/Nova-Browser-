@@ -41,4 +41,4 @@ Open an issue in this repository. Do not post passwords or private data.
 
 ## Licence
 
-Copyright (c) 2026 pythoncoder-dev2026. All rights reserved.
+Licensed under the GNU GPL v3.0.
