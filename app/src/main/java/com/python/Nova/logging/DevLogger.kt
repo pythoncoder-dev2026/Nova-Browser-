@@ -100,14 +100,39 @@ object DevLogger {
         }
     }
 
+    private val utcFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+    }
+
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
-        val isOn = runCatching {
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(KEY_ENABLED, false)
-        }.getOrDefault(false)
-        enabled.set(isOn)
+        // Avoid reading SharedPreferences synchronously on the main thread during cold startup.
+        runCatching {
+            writerExecutor.execute {
+                val isOn = runCatching {
+                    ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .getBoolean(KEY_ENABLED, false)
+                }.getOrDefault(false)
+                enabled.set(isOn)
+            }
+        }
+    }
+
+    fun flushNow() {
+        val ctx = appContext ?: return
+        if (pendingCount.get() <= 0) return
+        if (flushScheduled.compareAndSet(false, true)) {
+            runCatching {
+                writerExecutor.execute {
+                    flushScheduled.set(false)
+                    flushPendingSync(ctx)
+                }
+            }.onFailure { flushScheduled.set(false) }
+        }
     }
 
     fun isEnabled(): Boolean = enabled.get()
@@ -302,7 +327,7 @@ object DevLogger {
     }
 
     private fun formatLine(level: LogLevel, tag: String, message: String): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
+        val fmt = utcFormat.get() ?: SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         return "[${fmt.format(Date())}] [${level.label}] [$tag] $message\n"

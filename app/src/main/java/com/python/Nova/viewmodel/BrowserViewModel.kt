@@ -111,10 +111,12 @@ import com.python.Nova.model.AppPermissionKind
 import com.python.Nova.model.PermissionRationaleRequest
 import com.python.Nova.model.WebAppEntry
 import com.python.Nova.model.WebAppFileInfo
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.security.CryptoHelper
 import com.python.Nova.webapps.WebAppManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,6 +125,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -130,6 +133,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -162,7 +166,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val privateBookmarks: StateFlow<List<BookmarkEntity>> = repo.privateBookmarks.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val publicFolders: StateFlow<List<BookmarkFolderEntity>> = repo.publicFolders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val privateFolders: StateFlow<List<BookmarkFolderEntity>> = repo.privateFolders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val history: StateFlow<List<HistoryEntity>> = repo.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val historyLimit = MutableStateFlow(100)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val history: StateFlow<List<HistoryEntity>> = historyLimit
+        .flatMapLatest { limit -> repo.observeHistoryPaged(limit) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val historyTotalCount: StateFlow<Int> = repo.historyCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun loadMoreHistory() {
+        historyLimit.update { (it + 100).coerceAtMost(2000) }
+    }
     val downloads: StateFlow<List<DownloadEntity>> = repo.downloads.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val offlinePages: StateFlow<List<OfflinePageEntity>> = repo.offlinePages.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val customUserAgents: StateFlow<List<UserAgentEntity>> = repo.customUserAgents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -309,6 +323,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private var torAutoConnectChecked = false
+    private val firstFrameBootstrapped = AtomicBoolean(false)
+    private val _appForeground = MutableStateFlow(true)
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -391,6 +407,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val lastProgressByTab = ConcurrentHashMap<String, Int>()
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitializing = false
+    private var pendingTtsSpeakText: String? = null
     private var dnsTestJob: Job? = null
     private var proxyTestJob: Job? = null
     private val connectivityManager =
@@ -441,13 +459,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             webAppManager.initAndCleanup()
         }
-        viewModelScope.launch {
-            repo.ensureDefaultsSeeded()
-            siteSettingsStore.migrateMobileDefaultIfNeeded()
-            // Never auto-add or auto-restore tabs on startup; 0 tabs displays the home page.
-            refreshHomeContent()
-            refreshWidgets()
-        }
+        // Defer DB seeding, migrations, Tor auto-connect, warm WebView creation, and home/widget network fetches until after first frame.
         viewModelScope.launch {
             repo.adWhitelist.collect { list ->
                 adBlocker.updateWhitelist(list.map { it.host }.toSet())
@@ -520,17 +532,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             var lastWebKey = ""
             var lastCookieHide: Boolean? = null
             settings.collect { s ->
-                if (!torAutoConnectChecked) {
-                    torAutoConnectChecked = true
-                    if (s.torEnabled && s.torAutoConnect) {
-                        if (torProxyOverrideSupported) {
-                            torManager.startTor(s)
-                        } else {
-                            viewModelScope.launch { repo.updateSettings { it.copy(torEnabled = false) } }
-                            showMessage("Tor requires WebView PROXY_OVERRIDE, which is unsupported on this device.")
-                        }
-                    }
-                }
+                // Tor auto-connect is deferred to onFirstFrameRendered() so startup renders immediately.
                 val netKey = "${s.torEnabled}|${s.dnsMode}|${s.customDohUrl}|${s.proxyProtocol}|${s.proxyHost}|${s.proxyPort}|${s.proxyUsername}|${s.proxyPassword}"
                 if (netKey != lastNetKey) {
                     lastNetKey = netKey
@@ -588,10 +590,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
-        tts = TextToSpeech(application) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) tts?.language = Locale.getDefault()
-        }
+        // TextToSpeech is initialized lazily on first toggleReadAloud() call to keep cold start fast.
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         viewModelScope.launch {
             proxyManager.localProxyServer.status.collect { st ->
@@ -1329,20 +1328,90 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Runs once after the first home screen frame renders so startup is never blocked by disk,
+     * WebView creation, Tor bootstrapping, or widget network calls.
+     */
+    fun onFirstFrameRendered() {
+        if (!firstFrameBootstrapped.compareAndSet(false, true)) return
+        webViewManager.precreateWarmWebView()
+        viewModelScope.launch {
+            repo.ensureDefaultsSeeded()
+            siteSettingsStore.migrateMobileDefaultIfNeeded()
+            val s = repo.settings.first()
+            if (!torAutoConnectChecked) {
+                torAutoConnectChecked = true
+                if (s.torEnabled && s.torAutoConnect) {
+                    if (torProxyOverrideSupported) {
+                        torManager.startTor(s)
+                    } else {
+                        repo.updateSettings { it.copy(torEnabled = false) }
+                        showMessage("Tor requires WebView PROXY_OVERRIDE, which is unsupported on this device.")
+                    }
+                }
+            }
+            if (!s.performanceMode) {
+                refreshHomeContent(forceRefresh = false)
+                refreshWidgets(forceRefresh = false)
+            }
+        }
+    }
+
+    /**
+     * Preconnects to the selected search engine when the address bar gains focus.
+     * Strictly disabled in Tor mode, incognito tabs, or when offline.
+     */
+    fun onAddressBarFocused() {
+        val s = settings.value
+        if (s.torEnabled || torStatus.value.isActiveOrConnecting || activeTab.value.isIncognito || !_isOnline.value) {
+            return
+        }
+        viewModelScope.launch {
+            HomeContentClient.preconnect(s.searchEngine)
+        }
+    }
+
+    private fun ensureTtsInitialized(textToSpeakOnceReady: String? = null) {
+        if (ttsReady && tts != null) {
+            if (!textToSpeakOnceReady.isNullOrBlank()) {
+                tts?.speak(textToSpeakOnceReady.take(3800), TextToSpeech.QUEUE_FLUSH, null, "nova_tts")
+                _isSpeaking.value = true
+            }
+            return
+        }
+        if (!textToSpeakOnceReady.isNullOrBlank()) {
+            pendingTtsSpeakText = textToSpeakOnceReady
+        }
+        if (ttsInitializing) return
+        ttsInitializing = true
+        tts = TextToSpeech(app) { status ->
+            ttsInitializing = false
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.language = Locale.getDefault()
+                val queued = pendingTtsSpeakText
+                pendingTtsSpeakText = null
+                if (!queued.isNullOrBlank()) {
+                    tts?.speak(queued.take(3800), TextToSpeech.QUEUE_FLUSH, null, "nova_tts")
+                    _isSpeaking.value = true
+                }
+            } else {
+                pendingTtsSpeakText = null
+                showMessage("Text-to-speech engine is not available.")
+            }
+        }
+    }
+
     fun toggleReadAloud(textOverride: String? = null) {
         if (_isSpeaking.value) {
+            pendingTtsSpeakText = null
             tts?.stop()
             _isSpeaking.value = false
             return
         }
-        if (!ttsReady) {
-            showMessage("Text-to-speech engine is not ready.")
-            return
-        }
         val speakText = textOverride
         if (!speakText.isNullOrBlank()) {
-            tts?.speak(speakText.take(3800), TextToSpeech.QUEUE_FLUSH, null, "nova_tts")
-            _isSpeaking.value = true
+            ensureTtsInitialized(speakText)
             return
         }
         webViewManager.extractReaderContent(_activeTabId.value) { content ->
@@ -1350,8 +1419,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (joined.isBlank()) {
                 showMessage("No readable text found to read aloud.")
             } else {
-                tts?.speak(joined.take(3800), TextToSpeech.QUEUE_FLUSH, null, "nova_tts")
-                _isSpeaking.value = true
+                ensureTtsInitialized(joined)
             }
         }
     }
@@ -2866,6 +2934,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun pollIssRadar(forceTrack: Boolean = false) {
+        if (settings.value.performanceMode || !_appForeground.value) return
         if (issPollInFlight) return
         issPollInFlight = true
         viewModelScope.launch {
@@ -2938,20 +3007,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshWidgets() {
+    fun refreshWidgets(forceRefresh: Boolean = true) {
         viewModelScope.launch {
             val s = repo.settings.first()
+            if (s.performanceMode) return@launch
             val enabled = s.homeWidgets()
             if (HomeWidgetType.FLIGHT_RADAR_INDIA in enabled) {
                 _flightRadarState.update { it.copy(isLoading = true, error = null) }
-                _flightRadarState.value = WidgetsDataClient.fetchIndiaFlightRadar()
+                _flightRadarState.value = WidgetsDataClient.fetchIndiaFlightRadar(forceRefresh = forceRefresh)
             }
             if (HomeWidgetType.STOCKS_INDIA in enabled) {
                 _indiaStocksState.update { it.copy(isLoading = true, error = null) }
                 _indiaStocksState.value = WidgetsDataClient.fetchStocksAlphaVantage(
                     apiKey = s.stocksApiKey,
                     symbolsRaw = s.indianStockSymbols,
-                    defaultCurrency = "₹"
+                    defaultCurrency = "₹",
+                    forceRefresh = forceRefresh
                 )
             }
             if (HomeWidgetType.STOCKS_US in enabled) {
@@ -2959,21 +3030,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _usStocksState.value = WidgetsDataClient.fetchStocksAlphaVantage(
                     apiKey = s.stocksApiKey,
                     symbolsRaw = s.usStockSymbols,
-                    defaultCurrency = "$"
+                    defaultCurrency = "$",
+                    forceRefresh = forceRefresh
                 )
             }
-            if (HomeWidgetType.ISS_RADAR in enabled) {
-                pollIssRadar(forceTrack = true)
+            if (HomeWidgetType.ISS_RADAR in enabled && _appForeground.value) {
+                pollIssRadar(forceTrack = forceRefresh)
             }
         }
     }
 
-    fun refreshHomeContent() {
+    fun refreshHomeContent(forceRefresh: Boolean = true) {
         viewModelScope.launch {
             val s = repo.settings.first()
+            if (s.performanceMode) return@launch
             if (s.weatherEnabled) {
                 _weather.update { it.copy(isLoading = true, city = s.weatherCity) }
-                _weather.value = HomeContentClient.fetchWeather(s.weatherCity, s.weatherLat, s.weatherLon)
+                _weather.value = HomeContentClient.fetchWeather(s.weatherCity, s.weatherLat, s.weatherLon, forceRefresh = forceRefresh)
             }
             if (s.rssEnabled) {
                 _rssLoading.value = true
@@ -2983,7 +3056,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     feeds.filter { it.enabled }.forEach { f -> next[f.id] = RssConnectionState.Connecting }
                     next
                 }
-                val (articles, statuses) = HomeContentClient.fetchRssFeedsWithStatus(feeds)
+                val (articles, statuses) = HomeContentClient.fetchRssFeedsWithStatus(feeds, forceRefresh = forceRefresh)
                 _rssArticles.value = articles
                 _rssStatuses.value = statuses
                 _rssLoading.value = false
@@ -3496,13 +3569,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 updateTab(tab.id) { it.copy(isSleeping = true, preview = preview) }
             }
         }
+        if (aggressive) {
+            FaviconCache.trimMemory()
+            webViewManager.trimCaches(aggressive = true)
+            DevLogger.flushNow()
+        }
     }
 
     fun onAppPaused() {
+        _appForeground.value = false
+        DevLogger.flushNow()
         webViewManager.onAppPaused(settings.value.backgroundAudioEnabled)
     }
 
     fun onAppResumed() {
+        _appForeground.value = true
         webViewManager.onAppResumed(_activeTabId.value, settings.value.backgroundAudioEnabled)
     }
 

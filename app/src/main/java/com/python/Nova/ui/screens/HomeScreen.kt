@@ -362,7 +362,7 @@ fun HomeScreen(
             }
 
             // Ordered widgets configured in Settings -> Home Page & RSS Feeds
-            val orderedWidgets = if (isIncognito) {
+            val orderedWidgets = if (isIncognito || settings.performanceMode) {
                 listOf(HomeWidgetType.SPEED_DIAL)
             } else {
                 settings.homeWidgets()
@@ -370,7 +370,7 @@ fun HomeScreen(
             orderedWidgets.forEach { widgetType ->
                 when (widgetType) {
                     HomeWidgetType.CLOCK_DATE -> item(key = "widget_clock_date") {
-                        ClockDateWidgetCard()
+                        ClockDateWidgetCard(isOnHomeScreen = isOnHomeScreen)
                     }
                     HomeWidgetType.WORLD_CLOCK -> item(key = "widget_world_clock") {
                         WorldClockWidgetCard(zonesRaw = settings.worldClockZones)
@@ -1000,9 +1000,11 @@ private fun WeatherCard(
 }
 
 @Composable
-private fun ClockDateWidgetCard() {
+private fun ClockDateWidgetCard(isOnHomeScreen: Boolean = true) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isOnHomeScreen) {
+        if (!isOnHomeScreen) return@LaunchedEffect
+        now = System.currentTimeMillis()
         while (true) {
             val msToNextMinute = (60_000L - (System.currentTimeMillis() % 60_000L)).coerceAtLeast(1_000L)
             delay(msToNextMinute)

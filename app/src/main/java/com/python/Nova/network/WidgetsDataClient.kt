@@ -77,7 +77,19 @@ object WidgetsDataClient {
         }
     }
 
-    suspend fun fetchIndiaFlightRadar(): FlightRadarState = withContext(Dispatchers.IO) {
+    private const val FLIGHT_CACHE_TTL_MS = 30_000L
+    private const val STOCK_CACHE_TTL_MS = 60_000L
+
+    @Volatile private var flightCache: FlightRadarState? = null
+    @Volatile private var flightCacheAtMs: Long = 0L
+    private val stockCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, StocksState>>()
+
+    suspend fun fetchIndiaFlightRadar(forceRefresh: Boolean = false): FlightRadarState = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = flightCache
+        if (!forceRefresh && cached != null && cached.error == null && (now - flightCacheAtMs) < FLIGHT_CACHE_TTL_MS) {
+            return@withContext cached
+        }
         val endpoint = "https://opensky-network.org/api/states/all?lamin=6.0&lomin=68.0&lamax=37.5&lomax=97.5"
         val res = httpGet(endpoint)
         if (res.isFailure) {
@@ -120,13 +132,16 @@ object WidgetsDataClient {
                     )
                 }
             }
-            FlightRadarState(
+            val state = FlightRadarState(
                 isLoading = false,
                 activeCount = total,
                 flights = parsed,
                 error = null,
                 updatedAt = System.currentTimeMillis()
             )
+            flightCache = state
+            flightCacheAtMs = System.currentTimeMillis()
+            state
         }.getOrElse {
             FlightRadarState(
                 isLoading = false,
@@ -138,7 +153,8 @@ object WidgetsDataClient {
     suspend fun fetchStocksAlphaVantage(
         apiKey: String,
         symbolsRaw: String,
-        defaultCurrency: String
+        defaultCurrency: String,
+        forceRefresh: Boolean = false
     ): StocksState = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -147,6 +163,15 @@ object WidgetsDataClient {
                 needsApiKey = true,
                 error = "Add your free Alpha Vantage API key in Settings to load live quotes."
             )
+        }
+        val cacheKey = "${symbolsRaw.trim().uppercase()}|$defaultCurrency"
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            stockCache[cacheKey]?.let { (ts, cached) ->
+                if (cached.quotes.isNotEmpty() && (now - ts) < STOCK_CACHE_TTL_MS) {
+                    return@withContext cached
+                }
+            }
         }
         val symbols = symbolsRaw.split(",", "\n", ";")
             .map { it.trim().uppercase() }
@@ -202,13 +227,17 @@ object WidgetsDataClient {
                 lastErr = "Invalid quote response"
             }
         }
-        StocksState(
+        val state = StocksState(
             isLoading = false,
             quotes = quotes,
             error = if (quotes.isEmpty()) (lastErr ?: "No live quotes available") else null,
             needsApiKey = false,
             updatedAt = System.currentTimeMillis()
         )
+        if (quotes.isNotEmpty()) {
+            stockCache[cacheKey] = System.currentTimeMillis() to state
+        }
+        state
     }
 
     suspend fun fetchIssPosition(): Result<IssRadarState> = withContext(Dispatchers.IO) {
@@ -320,21 +349,16 @@ object WidgetsDataClient {
         urlString: String,
         headers: Map<String, String> = emptyMap()
     ): Result<String> = runCatching {
-        val conn = LocalProxyServer.openConnection(URL(urlString)).apply {
-            connectTimeout = 9000
-            readTimeout = 9000
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "NovaBrowser/1.0")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        try {
-            val code = conn.responseCode
-            if (code == 429) error("Rate limit reached — try again shortly")
-            if (code !in 200..299) error("HTTP $code")
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
+        val builder = Request.Builder()
+            .url(urlString)
+            .header("Accept", "application/json")
+            .header("User-Agent", "NovaBrowser/1.0")
+            .get()
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        issClient.newCall(builder.build()).execute().use { resp ->
+            if (resp.code == 429) error("Rate limit reached — try again shortly")
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
         }
     }
 }

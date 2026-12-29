@@ -1,0 +1,36 @@
+# Nova Browser Baseline Profile (startup + hot browsing paths)
+# Standard HRF rules compiled by AGP into assets/dexopt/baseline.prof.
+
+HSPLcom/python/Nova/NovaApplication;-><init>()V
+HSPLcom/python/Nova/NovaApplication;->onCreate()V
+HSPLcom/python/Nova/MainActivity;-><init>()V
+HSPLcom/python/Nova/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/python/Nova/MainActivity;->onResume()V
+HSPLcom/python/Nova/MainActivity;->onPause()V
+HSPLcom/python/Nova/MainActivity;->onStop()V
+Lcom/python/Nova/perf/PerformanceMonitor;
+Lcom/python/Nova/logging/DevLogger;
+Lcom/python/Nova/viewmodel/BrowserViewModel;
+Lcom/python/Nova/browser/WebViewManager;
+Lcom/python/Nova/browser/UrlUtils;
+Lcom/python/Nova/network/AdBlocker;
+Lcom/python/Nova/network/AdBlocker$Companion;
+Lcom/python/Nova/network/LocalProxyServer;
+Lcom/python/Nova/network/FaviconCache;
+Lcom/python/Nova/network/HomeContentClient;
+Lcom/python/Nova/data/prefs/NovaPreferences;
+Lcom/python/Nova/data/prefs/SiteSettingsStore;
+Lcom/python/Nova/data/repository/NovaRepository;
+Lcom/python/Nova/data/db/NovaDatabase;
+Lcom/python/Nova/data/db/FixedSpeedDials;
+Lcom/python/Nova/ui/screens/HomeScreenKt;
+Lcom/python/Nova/ui/components/BrowserChromeKt;
+Lcom/python/Nova/ui/theme/ThemeKt;
+Lcom/python/Nova/security/CryptoHelper;
+Lcom/python/Nova/security/SecurityGuard;
+HSPLandroidx/activity/ComponentActivity;->onCreate(Landroid/os/Bundle;)V
+Landroidx/core/splashscreen/SplashScreen;
+Landroidx/lifecycle/ViewModelProvider;
+Landroidx/compose/runtime/ComposerImpl;
+Landroidx/datastore/preferences/core/PreferencesKt;
+Landroidx/room/RoomDatabase;

@@ -29,7 +29,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VaultItemEntity::class,
         SiteDataUsageEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class NovaDatabase : RoomDatabase() {
@@ -126,13 +126,31 @@ abstract class NovaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds performance indexes without modifying or deleting any existing user data.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_isPrivate_createdAt ON bookmarks (isPrivate, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_downloads_status_isPaused ON downloads (status, isPaused)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_downloads_queueOrder_createdAt ON downloads (queueOrder, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_offline_pages_savedAt ON offline_pages (savedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_user_scripts_enabled ON user_scripts (enabled)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_user_scripts_createdAt ON user_scripts (createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_speed_dials_sortOrder ON speed_dials (sortOrder)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_saved_tabs_sortOrder ON saved_tabs (sortOrder)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_vault_items_addedAt ON vault_items (addedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_site_data_usage_lastUpdated ON site_data_usage (lastUpdated)")
+            }
+        }
+
         fun getInstance(context: Context): NovaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     NovaDatabase::class.java,
                     "nova_browser.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

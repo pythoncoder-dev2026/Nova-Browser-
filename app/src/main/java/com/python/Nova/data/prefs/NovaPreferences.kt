@@ -101,6 +101,8 @@ class NovaPreferences(private val context: Context) {
         val MIGRATED_SEARCH_GOOGLE = booleanPreferencesKey("migrated_search_google_v1")
         val MIGRATED_PARALLEL_DOWNLOADS_1 = booleanPreferencesKey("migrated_parallel_downloads_1_v1")
         val MIGRATED_MOBILE_DEFAULT = booleanPreferencesKey("migrated_mobile_default_v1")
+        val MIGRATED_ADBLOCK_DEFAULT_OFF = booleanPreferencesKey("migrated_adblock_default_off_v1")
+        val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
         val BLOCK_ADS_ENABLED = booleanPreferencesKey("block_ads_enabled")
         val BLOCK_TRACKERS_ENABLED = booleanPreferencesKey("block_trackers_enabled")
         val BLOCKER_LEVEL = stringPreferencesKey("blocker_level")
@@ -183,7 +185,11 @@ class NovaPreferences(private val context: Context) {
                     else -> savedUa
                 }
             },
-            adBlockEnabled = p[Keys.AD_BLOCK_ENABLED] ?: true,
+            adBlockEnabled = if (p[Keys.MIGRATED_ADBLOCK_DEFAULT_OFF] == true) {
+                p[Keys.AD_BLOCK_ENABLED] ?: false
+            } else {
+                false
+            },
             blockAdsEnabled = p[Keys.BLOCK_ADS_ENABLED] ?: true,
             blockTrackersEnabled = p[Keys.BLOCK_TRACKERS_ENABLED] ?: true,
             blockerLevel = runCatching { BlockerLevel.valueOf(p[Keys.BLOCKER_LEVEL] ?: BlockerLevel.BASIC.name) }.getOrDefault(BlockerLevel.BASIC),
@@ -210,8 +216,8 @@ class NovaPreferences(private val context: Context) {
             proxyHost = p[Keys.PROXY_HOST] ?: "",
             proxyPort = p[Keys.PROXY_PORT] ?: 8080,
             proxyUsername = p[Keys.PROXY_USER] ?: "",
-            proxyPassword = CryptoHelper.decryptSecret(p[Keys.PROXY_PASS] ?: ""),
-            vpnConfigText = CryptoHelper.decryptSecret(p[Keys.VPN_CONFIG] ?: ""),
+            proxyPassword = decryptCached(p[Keys.PROXY_PASS] ?: ""),
+            vpnConfigText = decryptCached(p[Keys.VPN_CONFIG] ?: ""),
             vpnEnabled = p[Keys.VPN_ENABLED] ?: false,
             userScriptsEnabled = p[Keys.USER_SCRIPTS_ENABLED] ?: true,
             appLanguage = runCatching { AppLanguage.valueOf(p[Keys.APP_LANGUAGE] ?: AppLanguage.ENGLISH.name) }.getOrDefault(AppLanguage.ENGLISH),
@@ -239,7 +245,7 @@ class NovaPreferences(private val context: Context) {
             oneHandedMode = p[Keys.ONE_HANDED_MODE] ?: false,
             homeWidgetsOrder = p[Keys.HOME_WIDGETS_ORDER] ?: defaultWidgets,
             homeNotesText = p[Keys.HOME_NOTES_TEXT] ?: "",
-            stocksApiKey = CryptoHelper.decryptSecret(p[Keys.STOCKS_API_KEY] ?: ""),
+            stocksApiKey = decryptCached(p[Keys.STOCKS_API_KEY] ?: ""),
             indianStockSymbols = p[Keys.INDIAN_STOCK_SYMBOLS] ?: "RELIANCE.BSE,TCS.BSE,INFY.BSE",
             usStockSymbols = p[Keys.US_STOCK_SYMBOLS] ?: "AAPL,GOOGL,MSFT",
             worldClockZones = p[Keys.WORLD_CLOCK_ZONES] ?: "Asia/Kolkata,America/New_York,Europe/London,Asia/Tokyo",
@@ -258,8 +264,20 @@ class NovaPreferences(private val context: Context) {
                 TorBridgeMode.valueOf(p[Keys.TOR_BRIDGE_MODE] ?: TorBridgeMode.NONE.name)
             }.getOrDefault(TorBridgeMode.NONE),
             torCustomBridges = p[Keys.TOR_CUSTOM_BRIDGES] ?: "",
-            torExitCountry = p[Keys.TOR_EXIT_COUNTRY] ?: ""
+            torExitCountry = p[Keys.TOR_EXIT_COUNTRY] ?: "",
+            performanceMode = p[Keys.PERFORMANCE_MODE] ?: false
         )
+    }
+
+    private val decryptedSecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun decryptCached(stored: String): String {
+        if (stored.isEmpty()) return ""
+        decryptedSecretCache[stored]?.let { return it }
+        val plain = CryptoHelper.decryptSecret(stored)
+        if (decryptedSecretCache.size > 16) decryptedSecretCache.clear()
+        decryptedSecretCache[stored] = plain
+        return plain
     }
 
     val settingsFlow: Flow<NovaSettings> = context.novaDataStore.data.map { readSettings(it) }
@@ -303,6 +321,10 @@ class NovaPreferences(private val context: Context) {
                 }
                 p[Keys.MIGRATED_MOBILE_DEFAULT] = true
             }
+            if (p[Keys.MIGRATED_ADBLOCK_DEFAULT_OFF] != true) {
+                p[Keys.AD_BLOCK_ENABLED] = false
+                p[Keys.MIGRATED_ADBLOCK_DEFAULT_OFF] = true
+            }
             // Purge legacy removed train status data and widget entry.
             p.remove(stringPreferencesKey("train_api_key_enc"))
             p.remove(stringPreferencesKey("train_number_input"))
@@ -344,6 +366,9 @@ class NovaPreferences(private val context: Context) {
             p[Keys.BLUE_LIGHT_INTENSITY] = next.blueLightIntensity
             p[Keys.SEARCH_ENGINE] = next.searchEngine.name
             p[Keys.GLOBAL_UA_ID] = next.globalUserAgentId
+            if (next.adBlockEnabled != current.adBlockEnabled || p[Keys.MIGRATED_ADBLOCK_DEFAULT_OFF] != true) {
+                p[Keys.MIGRATED_ADBLOCK_DEFAULT_OFF] = true
+            }
             p[Keys.AD_BLOCK_ENABLED] = next.adBlockEnabled
             p[Keys.BLOCK_ADS_ENABLED] = next.blockAdsEnabled
             p[Keys.BLOCK_TRACKERS_ENABLED] = next.blockTrackersEnabled
@@ -416,6 +441,7 @@ class NovaPreferences(private val context: Context) {
             p[Keys.TOR_BRIDGE_MODE] = next.torBridgeMode.name
             p[Keys.TOR_CUSTOM_BRIDGES] = next.torCustomBridges
             p[Keys.TOR_EXIT_COUNTRY] = next.torExitCountry.trim().lowercase().take(2)
+            p[Keys.PERFORMANCE_MODE] = next.performanceMode
         }
     }
 

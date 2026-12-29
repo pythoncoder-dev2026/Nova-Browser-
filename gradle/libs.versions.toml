@@ -51,6 +51,8 @@ mlkitTranslate = "17.0.3"
 mlkitLanguageId = "17.0.6"
 playServicesCodeScanner = "16.1.0"
 torAndroid = "0.4.9.18.1"
+metricsPerformance = "1.0.0"
+profileInstaller = "1.4.1"
 
 
 [libraries]
@@ -116,6 +118,8 @@ mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref 
 mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playServicesCodeScanner" }
 tor-android = { group = "info.guardianproject", name = "tor-android", version.ref = "torAndroid" }
+androidx-metrics-performance = { group = "androidx.metrics", name = "metrics-performance", version.ref = "metricsPerformance" }
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileInstaller" }
 
 
 [plugins]

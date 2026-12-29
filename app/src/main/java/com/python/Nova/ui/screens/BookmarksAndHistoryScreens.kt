@@ -38,10 +38,12 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -249,7 +251,9 @@ fun HistoryScreen(
     onOpenUrl: (String) -> Unit,
     onDeleteItem: (HistoryEntity) -> Unit,
     onClearAll: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    totalCount: Int = history.size,
+    onLoadMore: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var showConfirmClear by remember { mutableStateOf(false) }
@@ -264,7 +268,7 @@ fun HistoryScreen(
         topBar = {
             SubScreenScaffoldHeader(
                 title = "History",
-                subtitle = "${history.size} visits",
+                subtitle = "${maxOf(totalCount, history.size)} visits",
                 onBack = onBack,
                 actions = {
                     if (history.isNotEmpty()) {
@@ -318,6 +322,16 @@ fun HistoryScreen(
                                 IconButton(onClick = { onDeleteItem(item) }) {
                                     Icon(Icons.Outlined.Delete, contentDescription = "Delete history item", modifier = Modifier.size(19.dp))
                                 }
+                            }
+                        }
+                    }
+                    if (query.isBlank() && history.size < totalCount) {
+                        item(key = "history_load_more") {
+                            OutlinedButton(
+                                onClick = onLoadMore,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("history_load_more_button")
+                            ) {
+                                Text("Load more (${history.size}/$totalCount)")
                             }
                         }
                     }

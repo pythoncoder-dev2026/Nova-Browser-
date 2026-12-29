@@ -130,9 +130,10 @@ class WebViewManager(
     private val playingAudioTabIds = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var activeTabId: String = ""
     @Volatile private var timersPaused: Boolean = false
-    @Volatile private var currentAdBlockEnabled: Boolean = true
+    @Volatile private var currentAdBlockEnabled: Boolean = false
     @Volatile private var currentSettings: NovaSettings = NovaSettings()
     @Volatile private var currentSiteSettings: SiteSettingsState = SiteSettingsState()
+    @Volatile private var warmedWebView: WebView? = null
     @Volatile var webAppInterceptor: ((WebResourceRequest, String?) -> WebResourceResponse?)? = null
     @Volatile var onEditorMessage: ((tabId: String, rawJson: String, reply: (String) -> Unit) -> Unit)? = null
     private val editorAssetLoader by lazy { NovaEditorConstants.createAssetLoader(context) }
@@ -177,13 +178,60 @@ class WebViewManager(
         activeTabId = tabId
         webViews.forEach { (id, wv) ->
             val isTarget = id == tabId
+            val keepAudio = backgroundAudioEnabled && playingAudioTabIds.contains(id)
             runCatching {
                 wv.settings.offscreenPreRaster = isTarget && !isLowRamDevice
             }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                runCatching {
+                    when {
+                        isTarget -> wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        keepAudio -> wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false)
+                        else -> wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                    }
+                }
+            }
             if (isTarget) {
                 runCatching { wv.onResume() }
-            } else if (!backgroundAudioEnabled || !playingAudioTabIds.contains(id)) {
+            } else if (!keepAudio) {
                 runCatching { wv.onPause() }
+            }
+        }
+    }
+
+    /**
+     * Pre-creates a single lightweight unattached WebView after the first frame so opening the
+     * first normal tab is instant. Skipped on low-RAM devices or if tabs already exist.
+     */
+    fun precreateWarmWebView() {
+        if (isLowRamDevice || webViews.isNotEmpty() || warmedWebView != null) return
+        runCatching {
+            val wv = WebView(context)
+            wv.setLayerType(View.LAYER_TYPE_NONE, null)
+            wv.isNestedScrollingEnabled = true
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            wv.overScrollMode = View.OVER_SCROLL_ALWAYS
+            wv.isVerticalScrollBarEnabled = true
+            wv.isHorizontalScrollBarEnabled = false
+            wv.layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            warmedWebView = wv
+        }
+    }
+
+    fun trimCaches(aggressive: Boolean) {
+        if (aggressive) {
+            val warm = warmedWebView
+            warmedWebView = null
+            runCatching { warm?.destroy() }
+        }
+        val activeId = activeTabId
+        webViews.forEach { (id, wv) ->
+            if (aggressive && id != activeId && !playingAudioTabIds.contains(id)) {
+                runCatching { wv.clearCache(false) }
             }
         }
     }
@@ -231,7 +279,13 @@ class WebViewManager(
             return existing
         }
 
-        val wv = WebView(context)
+        val wv = if (!isIncognito) {
+            val reused = warmedWebView
+            warmedWebView = null
+            reused ?: WebView(context)
+        } else {
+            WebView(context)
+        }
         // Keep window hardware acceleration enabled without forcing an extra offscreen GPU FBO or software layer.
         wv.setLayerType(View.LAYER_TYPE_NONE, null)
         wv.isNestedScrollingEnabled = true
@@ -472,8 +526,9 @@ class WebViewManager(
                             UrlUtils.isSafeNavigableUrl(safeUrl) &&
                             lastInjectedUrl.put(tabId, safeUrl) != safeUrl
                         ) {
-                            // 1. User scripts (each guarded to run once per document)
-                            if (activeSettings.userScriptsEnabled) {
+                            val perfMode = activeSettings.performanceMode
+                            // 1. User scripts (nonessential — skipped in Performance Mode)
+                            if (!perfMode && activeSettings.userScriptsEnabled) {
                                 runCatching { callbacks.getScriptsForUrl(safeUrl) }.getOrDefault(emptyList()).forEach { script ->
                                     val code = script.scriptCode
                                     if (code.isNotBlank()) {
@@ -483,8 +538,8 @@ class WebViewManager(
                                     }
                                 }
                             }
-                            // 2. Cookie consent banner hiding (CSS-only, guarded once)
-                            if (activeSettings.cookieBannerHidingEnabled) {
+                            // 2. Cookie consent banner hiding (CSS-only, nonessential — skipped in Performance Mode)
+                            if (!perfMode && activeSettings.cookieBannerHidingEnabled) {
                                 safeEvalJs(w, COOKIE_BANNER_HIDE_JS)
                             }
                             // 3. Per-site saved blocked elements (CSS-only)
@@ -501,7 +556,7 @@ class WebViewManager(
                                     "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){m.autoplay=false;m.pause();});}catch(e){}})();"
                                 )
                             }
-                            // 4b. Site settings fallback guards (when DOCUMENT_START_SCRIPT unavailable or for DOM embeds / sound fallback)
+                            // 4b. Site settings fallback security guards (ALWAYS active, including Performance Mode)
                             if (!WebViewCapabilities.supportsDocumentStartScript && host.isNotBlank()) {
                                 val clipRule = currentSiteSettings.effectivePerm(host, SitePermType.CLIPBOARD)
                                 if (clipRule != SiteRuleValue.ALLOW) {
@@ -518,14 +573,18 @@ class WebViewManager(
                             if (!WebViewCapabilities.supportsMuteAudio && !currentSiteSettings.isContentEnabled(host, SiteContentType.SOUND)) {
                                 safeEvalJs(w, FALLBACK_MUTE_JS)
                             }
-                            // 5. Media detector + double-tap 10s skip + default playback speed + audio play state
-                            runCatching { injectMediaEnhancer(w, callbacks.getDefaultVideoSpeed()) }
+                            // 5. Media detector + double-tap 10s skip (nonessential — skipped in Performance Mode)
+                            if (!perfMode) {
+                                runCatching { injectMediaEnhancer(w, callbacks.getDefaultVideoSpeed()) }
+                            }
                             // 6. Password save capture (STRICT: exact HTTPS origin only, NEVER in incognito)
                             if (!isIncognito && CryptoHelper.extractExactHttpsOrigin(safeUrl) != null) {
                                 safeEvalJs(w, PASSWORD_CAPTURE_JS)
                             }
-                            // 7. Deferred site data usage reporter (never blocks load/scroll)
-                            safeEvalJs(w, DATA_USAGE_JS)
+                            // 7. Deferred site data usage reporter (nonessential — skipped in Performance Mode)
+                            if (!perfMode) {
+                                safeEvalJs(w, DATA_USAGE_JS)
+                            }
                         }
                         // Apply 1280px desktop viewport width when desktop mode is active on this page.
                         if (jsAllowedForHost && !isIsolatedWebApp && !isInternalEditor && UrlUtils.isSafeNavigableUrl(safeUrl)) {
@@ -1484,6 +1543,9 @@ class WebViewManager(
     }
 
     fun destroyAll() {
+        val warm = warmedWebView
+        warmedWebView = null
+        runCatching { warm?.destroy() }
         webViews.keys.toList().forEach { id ->
             destroyTab(id, incognitoTabIds.contains(id) || incognitoProfiles.containsKey(id))
         }

@@ -23,6 +23,8 @@ data class BlockedMatch(
  */
 class AdBlocker(context: Context) {
 
+    private val appContext: Context = context.applicationContext
+
     @Volatile private var adHosts: HashSet<String> = HashSet(0)
     @Volatile private var trackerHosts: HashSet<String> = HashSet(0)
     @Volatile private var whitelistHosts: HashSet<String> = HashSet(0)
@@ -33,7 +35,7 @@ class AdBlocker(context: Context) {
     @Volatile private var adultAllowedSites: HashSet<String> = HashSet(0)
     @Volatile private var adultBlockedSites: HashSet<String> = HashSet(0)
 
-    @Volatile private var masterEnabled: Boolean = true
+    @Volatile private var masterEnabled: Boolean = false
     @Volatile private var blockAdsEnabled: Boolean = true
     @Volatile private var blockTrackersEnabled: Boolean = true
     @Volatile private var blockAdultContentEnabled: Boolean = false
@@ -43,42 +45,44 @@ class AdBlocker(context: Context) {
     private val blockedTrackersCounter = AtomicLong(0L)
     private val loadStarted = AtomicBoolean(false)
 
-    init {
-        val appContext = context.applicationContext
-        if (loadStarted.compareAndSet(false, true)) {
-            Thread({
-                val ads = HashSet<String>(512)
-                val trackers = HashSet<String>(512)
-                runCatching {
-                    val stream = runCatching {
-                        GZIPInputStream(appContext.assets.open("adblock_hosts.txt.gz"))
-                    }.getOrElse {
-                        appContext.assets.open("adblock_hosts.txt")
-                    }
-                    stream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        lines.forEach { raw ->
-                            val line = normalizeHostEntry(raw)
-                            if (line != null) {
-                                if (classifyAsTracker(line)) {
-                                    trackers.add(line)
-                                } else {
-                                    ads.add(line)
-                                }
+    /**
+     * Loads bundled ad/tracker host lists lazily on a low-priority background thread.
+     * Never runs on startup or while the Ad & Tracker Blocker is OFF.
+     */
+    private fun ensureHostsLoadedIfNeeded() {
+        if (!loadStarted.compareAndSet(false, true)) return
+        Thread({
+            val ads = HashSet<String>(512)
+            val trackers = HashSet<String>(512)
+            runCatching {
+                val stream = runCatching {
+                    GZIPInputStream(appContext.assets.open("adblock_hosts.txt.gz"))
+                }.getOrElse {
+                    appContext.assets.open("adblock_hosts.txt")
+                }
+                stream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { raw ->
+                        val line = normalizeHostEntry(raw)
+                        if (line != null) {
+                            if (classifyAsTracker(line)) {
+                                trackers.add(line)
+                            } else {
+                                ads.add(line)
                             }
                         }
                     }
                 }
-                ads.addAll(CORE_AD_HOSTS)
-                trackers.addAll(CORE_TRACKER_HOSTS)
-                ads.removeAll(SAFE_MEDIA_CDN_HOSTS)
-                trackers.removeAll(SAFE_MEDIA_CDN_HOSTS)
-                adHosts = ads
-                trackerHosts = trackers
-            }, "NovaAdBlockLoader").apply {
-                isDaemon = true
-                priority = Thread.MIN_PRIORITY
-                start()
             }
+            ads.addAll(CORE_AD_HOSTS)
+            trackers.addAll(CORE_TRACKER_HOSTS)
+            ads.removeAll(SAFE_MEDIA_CDN_HOSTS)
+            trackers.removeAll(SAFE_MEDIA_CDN_HOSTS)
+            adHosts = ads
+            trackerHosts = trackers
+        }, "NovaAdBlockLoader").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+            start()
         }
     }
 
@@ -94,8 +98,14 @@ class AdBlocker(context: Context) {
         this.blockAdsEnabled = blockAdsEnabled
         this.blockTrackersEnabled = blockTrackersEnabled
         this.blockerLevel = blockerLevel
-        this.customBlockHosts = parseHostList(customBlockListRaw)
-        this.customAllowHosts = parseHostList(customAllowListRaw)
+        if (masterEnabled) {
+            this.customBlockHosts = parseHostList(customBlockListRaw)
+            this.customAllowHosts = parseHostList(customAllowListRaw)
+            ensureHostsLoadedIfNeeded()
+        } else {
+            this.customBlockHosts = HashSet(0)
+            this.customAllowHosts = HashSet(0)
+        }
     }
 
     fun updateSiteContentRules(
@@ -110,6 +120,9 @@ class AdBlocker(context: Context) {
         this.intrusiveAdsBlockedSites = normalizeSet(intrusiveAdsBlockedSites)
         this.adultAllowedSites = normalizeSet(adultAllowedSites)
         this.adultBlockedSites = normalizeSet(adultBlockedSites)
+        if (this.intrusiveAdsBlockedSites.isNotEmpty()) {
+            ensureHostsLoadedIfNeeded()
+        }
     }
 
     private fun normalizeSet(raw: Set<String>): HashSet<String> {
@@ -157,6 +170,13 @@ class AdBlocker(context: Context) {
      * Pure in-memory HashSet lookup: zero disk, DB, regex, logging, or URI parsing.
      */
     fun matchBlockedWithPageHost(requestUrl: String?, pageHost: String?): BlockedMatch? {
+        if (!masterEnabled &&
+            !blockAdultContentEnabled &&
+            intrusiveAdsBlockedSites.isEmpty() &&
+            adultBlockedSites.isEmpty()
+        ) {
+            return null
+        }
         if (requestUrl.isNullOrEmpty()) return null
         val first = requestUrl[0]
         if (first != 'h' && first != 'H') return null

@@ -79,7 +79,61 @@ object HomeContentClient {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
-    suspend fun fetchWeather(city: String, lat: Double, lon: Double): WeatherState = withContext(Dispatchers.IO) {
+    private const val WEATHER_CACHE_TTL_MS = 15L * 60L * 1000L
+    private const val RSS_CACHE_TTL_MS = 10L * 60L * 1000L
+
+    @Volatile private var weatherCacheKey: String = ""
+    @Volatile private var weatherCacheAtMs: Long = 0L
+    @Volatile private var weatherCacheValue: WeatherState? = null
+
+    @Volatile private var rssCacheKey: String = ""
+    @Volatile private var rssCacheAtMs: Long = 0L
+    @Volatile private var rssCacheValue: Pair<List<RssArticle>, Map<Long, RssConnectionState>>? = null
+
+    @Volatile private var lastPreconnectHost: String = ""
+    @Volatile private var lastPreconnectAtMs: Long = 0L
+
+    /**
+     * Warms DNS/TLS connection to the user's selected search engine when the address bar is focused.
+     * Callers MUST skip this in Tor or incognito mode.
+     */
+    suspend fun preconnect(engine: SearchEngine) = withContext(Dispatchers.IO) {
+        if (LocalProxyServer.isTorActive()) return@withContext
+        val targetUrl = engine.homeUrl()
+        val host = targetUrl.toHttpUrlOrNull()?.host ?: return@withContext
+        val now = System.currentTimeMillis()
+        if (host == lastPreconnectHost && (now - lastPreconnectAtMs) < 30_000L) return@withContext
+        lastPreconnectHost = host
+        lastPreconnectAtMs = now
+        runCatching {
+            val req = Request.Builder()
+                .url(targetUrl)
+                .head()
+                .header("User-Agent", RSS_USER_AGENT)
+                .build()
+            client.newCall(req).execute().use { /* warm socket pool only */ }
+        }
+    }
+
+    fun clearCaches() {
+        weatherCacheValue = null
+        weatherCacheAtMs = 0L
+        rssCacheValue = null
+        rssCacheAtMs = 0L
+    }
+
+    suspend fun fetchWeather(
+        city: String,
+        lat: Double,
+        lon: Double,
+        forceRefresh: Boolean = false
+    ): WeatherState = withContext(Dispatchers.IO) {
+        val cacheKey = "${city.trim().lowercase()}|$lat|$lon"
+        val now = System.currentTimeMillis()
+        val cached = weatherCacheValue
+        if (!forceRefresh && cached != null && cacheKey == weatherCacheKey && (now - weatherCacheAtMs) < WEATHER_CACHE_TTL_MS) {
+            return@withContext cached
+        }
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto"
         runCatching {
             val req = Request.Builder().url(url).get().build()
@@ -88,7 +142,7 @@ object HomeContentClient {
                 val body = resp.body?.string() ?: throw IllegalStateException("Empty weather body")
                 val current = JSONObject(body).getJSONObject("current")
                 val code = current.optInt("weather_code", 0)
-                WeatherState(
+                val state = WeatherState(
                     isLoading = false,
                     city = city,
                     temperatureC = current.optDouble("temperature_2m"),
@@ -98,6 +152,10 @@ object HomeContentClient {
                     conditionLabel = wmoCodeToLabel(code),
                     error = null
                 )
+                weatherCacheKey = cacheKey
+                weatherCacheAtMs = System.currentTimeMillis()
+                weatherCacheValue = state
+                state
             }
         }.getOrElse { err ->
             WeatherState(
@@ -246,11 +304,19 @@ object HomeContentClient {
     }
 
     suspend fun fetchRssFeedsWithStatus(
-        feeds: List<RssFeedEntity>
+        feeds: List<RssFeedEntity>,
+        forceRefresh: Boolean = false
     ): Pair<List<RssArticle>, Map<Long, RssConnectionState>> = withContext(Dispatchers.IO) {
+        val enabledFeeds = feeds.filter { it.enabled }
+        val cacheKey = enabledFeeds.joinToString("|") { "${it.id}:${it.url}" }
+        val now = System.currentTimeMillis()
+        val cached = rssCacheValue
+        if (!forceRefresh && cached != null && cacheKey == rssCacheKey && (now - rssCacheAtMs) < RSS_CACHE_TTL_MS) {
+            return@withContext cached
+        }
         val articles = mutableListOf<RssArticle>()
         val statusMap = mutableMapOf<Long, RssConnectionState>()
-        feeds.filter { it.enabled }.forEach { feed ->
+        enabledFeeds.forEach { feed ->
             val lower = feed.url.trim().lowercase()
             if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
                 statusMap[feed.id] = RssConnectionState.Failed("URL must start with http:// or https://")
@@ -264,7 +330,13 @@ object HomeContentClient {
                 statusMap[feed.id] = RssConnectionState.Failed(readableNetworkError(err))
             }
         }
-        articles.take(30) to statusMap
+        val result = articles.take(30) to statusMap
+        if (articles.isNotEmpty()) {
+            rssCacheKey = cacheKey
+            rssCacheAtMs = System.currentTimeMillis()
+            rssCacheValue = result
+        }
+        result
     }
 
     private data class FetchedPage(

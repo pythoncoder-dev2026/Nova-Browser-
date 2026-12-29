@@ -649,6 +649,14 @@ fun AllSettingsScreen(
             // Productivity & RAM Saver
             item {
                 SettingsCard("Productivity & RAM Saver") {
+                    ToggleRow(
+                        title = "Performance mode",
+                        subtitle = "Disables animations, home widgets, and nonessential scripts. Security protections stay on.",
+                        checked = settings.performanceMode,
+                        modifier = Modifier.testTag("performance_mode_switch")
+                    ) { v ->
+                        onUpdateSettings { it.copy(performanceMode = v) }
+                    }
                     ToggleRow("RAM saver", "Sleep inactive tabs; never sleeps tabs playing audio", settings.ramSaverEnabled) { v ->
                         onUpdateSettings { it.copy(ramSaverEnabled = v) }
                     }

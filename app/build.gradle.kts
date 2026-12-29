@@ -213,6 +213,8 @@ dependencies {
   implementation(libs.play.services.code.scanner)
   implementation(libs.mlkit.translate)
   implementation(libs.mlkit.language.id)
+  implementation(libs.androidx.metrics.performance)
+  implementation(libs.androidx.profileinstaller)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

@@ -479,7 +479,7 @@ data class NovaSettings(
     val blueLightIntensity: Float = 0.25f,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val globalUserAgentId: String = UserAgentPreset.ANDROID_DEFAULT.id,
-    val adBlockEnabled: Boolean = true,
+    val adBlockEnabled: Boolean = false,
     val blockAdsEnabled: Boolean = true,
     val blockTrackersEnabled: Boolean = true,
     val blockerLevel: BlockerLevel = BlockerLevel.BASIC,
@@ -551,7 +551,8 @@ data class NovaSettings(
     val torAutoConnect: Boolean = false,
     val torBridgeMode: TorBridgeMode = TorBridgeMode.NONE,
     val torCustomBridges: String = "",
-    val torExitCountry: String = ""
+    val torExitCountry: String = "",
+    val performanceMode: Boolean = false
 ) {
     val effectiveBarAtBottom: Boolean
         get() = oneHandedMode || addressBarPosition == AddressBarPosition.BOTTOM
@@ -571,5 +572,5 @@ data class NovaSettings(
     }
 
     fun webSettingsKey(): String =
-        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled|$blockAdsEnabled|$blockTrackersEnabled|$blockerLevel|$torEnabled"
+        "$javaScriptEnabled|$dataSaverBlockImages|$dataSaverStopAutoplay|$blockPopups|$blockThirdPartyCookies|$forceDarkWebsites|$adBlockEnabled|$blockAdsEnabled|$blockTrackersEnabled|$blockerLevel|$torEnabled|$performanceMode"
 }

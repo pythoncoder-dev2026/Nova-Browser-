@@ -32,6 +32,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -95,6 +98,7 @@ import com.python.Nova.model.BrowserScreen
 import com.python.Nova.model.NOVA_HOME_URL
 import com.python.Nova.network.NovaVpnService
 import com.python.Nova.notification.NovaNotificationHelper
+import com.python.Nova.perf.PerformanceMonitor
 import com.python.Nova.ui.components.AppLockOverlay
 import com.python.Nova.ui.components.ExitConfirmDialog
 import com.python.Nova.ui.components.FindInPageBar
@@ -211,6 +215,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
+        PerformanceMonitor.markActivityCreate()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         DevLogger.info("Lifecycle", "MainActivity.onCreate")
@@ -234,6 +239,11 @@ class MainActivity : FragmentActivity() {
                     customVideoCallback = cb
                 }
             )
+        }
+        PerformanceMonitor.attachJankStats(this)
+        PerformanceMonitor.registerFirstFrameListener(this) {
+            (application as? NovaApplication)?.triggerDeferredSecurityAndCryptoInit()
+            viewModel.onFirstFrameRendered()
         }
         applyPreferredHighRefreshRate()
     }
@@ -273,6 +283,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         DevLogger.info("Lifecycle", "MainActivity.onPause")
+        PerformanceMonitor.setJankTrackingEnabled(false)
         runCatching { viewModel.onAppPaused() }
         super.onPause()
     }
@@ -294,12 +305,14 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         suppressAutoLockUntilMs = 0L
         applyPreferredHighRefreshRate()
+        PerformanceMonitor.setJankTrackingEnabled(true)
         runCatching { viewModel.onAppResumed() }
         DevLogger.info("Lifecycle", "MainActivity.onResume")
     }
 
     override fun onDestroy() {
         DevLogger.info("Lifecycle", "MainActivity.onDestroy")
+        PerformanceMonitor.detachJankStats()
         runCatching { unregisterReceiver(screenOffReceiver) }
         super.onDestroy()
     }
@@ -458,6 +471,7 @@ private fun NovaBrowserRoot(
     val publicFolders by viewModel.publicFolders.collectAsStateWithLifecycle()
     val privateFolders by viewModel.privateFolders.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val historyTotalCount by viewModel.historyTotalCount.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val offlinePages by viewModel.offlinePages.collectAsStateWithLifecycle()
     val customUserAgents by viewModel.customUserAgents.collectAsStateWithLifecycle()
@@ -549,10 +563,27 @@ private fun NovaBrowserRoot(
         }
     }
 
-    val securityStatus = remember {
-        runCatching {
-            (activity.application as? NovaApplication)?.securityStatus ?: SecurityGuard.evaluate(activity)
-        }.getOrDefault(SecurityGuard.SecurityStatus())
+    LaunchedEffect(currentScreen) {
+        PerformanceMonitor.setCurrentScreenState(currentScreen.name)
+    }
+    LaunchedEffect(addressBarFocused) {
+        if (addressBarFocused) {
+            viewModel.onAddressBarFocused()
+        }
+    }
+
+    val novaApp = activity.application as? NovaApplication
+    val securityStatusFlow = remember(novaApp) { novaApp?.securityStatusFlow }
+    val securityStatus = if (securityStatusFlow != null) {
+        securityStatusFlow.collectAsStateWithLifecycle().value
+    } else {
+        remember { SecurityGuard.SecurityStatus() }
+    }
+    val fastEnter = remember(settings.performanceMode) {
+        if (settings.performanceMode) EnterTransition.None else fadeIn(animationSpec = tween(180))
+    }
+    val fastExit = remember(settings.performanceMode) {
+        if (settings.performanceMode) ExitTransition.None else fadeOut(animationSpec = tween(150))
     }
     var rootWarningDismissed by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
@@ -898,8 +929,9 @@ private fun NovaBrowserRoot(
                                         } else viewModel.navigateTo(target)
                                     }
                                     BrowserScreen.PASSWORDS -> {
+                                        val evaluated = novaApp?.ensureSecurityEvaluatedSync() ?: securityStatus
                                         viewModel.navigateTo(target)
-                                        if (!securityStatus.blockSensitiveScreens) {
+                                        if (!evaluated.blockSensitiveScreens) {
                                             if (settings.passwordManagerBiometric && !passwordsUnlocked) {
                                                 activity.suppressAutoLockBriefly()
                                                 BiometricHelper.authenticate(
@@ -915,8 +947,9 @@ private fun NovaBrowserRoot(
                                         }
                                     }
                                     BrowserScreen.MEDIA_VAULT -> {
+                                        val evaluated = novaApp?.ensureSecurityEvaluatedSync() ?: securityStatus
                                         viewModel.navigateTo(target)
-                                        if (!securityStatus.blockSensitiveScreens && settings.vaultUseBiometric && !vaultUnlocked) {
+                                        if (!evaluated.blockSensitiveScreens && settings.vaultUseBiometric && !vaultUnlocked) {
                                             activity.suppressAutoLockBriefly()
                                             BiometricHelper.authenticate(
                                                 activity = activity,
@@ -1021,7 +1054,7 @@ private fun NovaBrowserRoot(
                                                 } else {
                                                     Spacer(modifier = Modifier.statusBarsPadding())
                                                 }
-                                                AnimatedVisibility(visible = findInPageVisible, enter = fadeIn(), exit = fadeOut()) {
+                                                AnimatedVisibility(visible = findInPageVisible, enter = fastEnter, exit = fastExit) {
                                                     FindInPageBar(
                                                         onSearch = { viewModel.findInPage(it) },
                                                         onPrev = { viewModel.findNext(false) },
@@ -1029,14 +1062,14 @@ private fun NovaBrowserRoot(
                                                         onClose = { viewModel.setFindInPageVisible(false) }
                                                     )
                                                 }
-                                                AnimatedVisibility(visible = elementPickerActive, enter = fadeIn(), exit = fadeOut()) {
+                                                AnimatedVisibility(visible = elementPickerActive, enter = fastEnter, exit = fastExit) {
                                                     ElementPickerBanner(
                                                         canUndo = lastBlockedElement != null,
                                                         onUndo = { viewModel.undoLastBlockedElement() },
                                                         onDone = { viewModel.setElementPickerMode(false) }
                                                     )
                                                 }
-                                                AnimatedVisibility(visible = translationBannerVisible, enter = fadeIn(), exit = fadeOut()) {
+                                                AnimatedVisibility(visible = translationBannerVisible, enter = fastEnter, exit = fastExit) {
                                                     TranslationBanner(
                                                         state = translationState,
                                                         onShowOriginal = { viewModel.restoreOriginalPageTranslation() },
@@ -1228,7 +1261,7 @@ private fun NovaBrowserRoot(
                                                     .fillMaxWidth()
                                                     .let { if (!barAtBottom) it.navigationBarsPadding() else it }
                                             ) {
-                                                AnimatedVisibility(visible = autoScrollActive, enter = fadeIn(), exit = fadeOut()) {
+                                                AnimatedVisibility(visible = autoScrollActive, enter = fastEnter, exit = fastExit) {
                                                     AutoScrollBar(
                                                         speed = settings.autoScrollSpeed,
                                                         onSpeedChange = { s ->
@@ -1343,6 +1376,8 @@ private fun NovaBrowserRoot(
 
                             BrowserScreen.HISTORY -> HistoryScreen(
                                 history = history,
+                                totalCount = historyTotalCount,
+                                onLoadMore = { viewModel.loadMoreHistory() },
                                 onOpenUrl = { viewModel.loadUrlInActiveTab(it) },
                                 onDeleteItem = { item -> scope.launch { viewModel.repo.deleteHistory(item) } },
                                 onClearAll = { scope.launch { viewModel.repo.clearHistory() } },
@@ -1466,8 +1501,9 @@ private fun NovaBrowserRoot(
                                     viewModel.navigateTo(BrowserScreen.PERMISSIONS)
                                 },
                                 onOpenPasswords = {
+                                    val evaluated = novaApp?.ensureSecurityEvaluatedSync() ?: securityStatus
                                     viewModel.navigateTo(BrowserScreen.PASSWORDS)
-                                    if (!securityStatus.blockSensitiveScreens) {
+                                    if (!evaluated.blockSensitiveScreens) {
                                         if (settings.passwordManagerBiometric && !passwordsUnlocked) {
                                             activity.suppressAutoLockBriefly()
                                             BiometricHelper.authenticate(
@@ -1482,7 +1518,10 @@ private fun NovaBrowserRoot(
                                         }
                                     }
                                 },
-                                onOpenMediaVault = { viewModel.navigateTo(BrowserScreen.MEDIA_VAULT) },
+                                onOpenMediaVault = {
+                                    novaApp?.ensureSecurityEvaluatedSync()
+                                    viewModel.navigateTo(BrowserScreen.MEDIA_VAULT)
+                                },
                                 onOpenElementBlocker = { viewModel.navigateTo(BrowserScreen.ELEMENT_BLOCKER) },
                                 onOpenDataUsage = { viewModel.navigateTo(BrowserScreen.DATA_USAGE) },
                                 onOpenCustomToolbar = { viewModel.navigateTo(BrowserScreen.CUSTOM_TOOLBAR) },

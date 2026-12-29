@@ -149,8 +149,16 @@ class NovaRepository(
     suspend fun deleteFolder(folder: BookmarkFolderEntity) = db.bookmarkDao().deleteFolder(folder)
 
     // History
+    fun observeHistoryPaged(limit: Int): Flow<List<HistoryEntity>> = db.historyDao().observeHistoryPaged(limit.coerceIn(20, 2000))
+    val historyCount: Flow<Int> = db.historyDao().observeHistoryCount()
     fun searchHistory(query: String): Flow<List<HistoryEntity>> =
         if (query.isBlank()) history else db.historyDao().searchHistory(query)
+
+    suspend fun getBookmarksPaged(isPrivate: Boolean, limit: Int, offset: Int): List<BookmarkEntity> =
+        db.bookmarkDao().getBookmarksPaged(isPrivate, limit, offset)
+
+    suspend fun getDownloadsPaged(limit: Int, offset: Int): List<DownloadEntity> =
+        db.downloadDao().getDownloadsPaged(limit, offset)
 
     suspend fun suggestHistory(query: String): List<HistoryEntity> = db.historyDao().suggestFromHistory(query)
     suspend fun addHistory(title: String, url: String) =

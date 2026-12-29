@@ -418,6 +418,13 @@ fun NetworkSettingsScreen(
                             )
                         }
 
+                        if (!settings.adBlockEnabled) {
+                            Text(
+                                text = "Turn on Ad & Tracker Blocker to use rules and filters.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         // Stats summary row (shown only inside Privacy & Network)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -505,6 +512,7 @@ fun NetworkSettingsScreen(
                         OutlinedTextField(
                             value = customBlockInput,
                             onValueChange = { customBlockInput = it },
+                            enabled = settings.adBlockEnabled,
                             label = { Text("Custom block list (one domain per line)") },
                             placeholder = { Text("ads.example.com") },
                             minLines = 2,
@@ -515,6 +523,7 @@ fun NetworkSettingsScreen(
                         OutlinedTextField(
                             value = customAllowInput,
                             onValueChange = { customAllowInput = it },
+                            enabled = settings.adBlockEnabled,
                             label = { Text("Custom allow list (always permitted)") },
                             placeholder = { Text("cdn.example.com") },
                             minLines = 2,
@@ -531,6 +540,7 @@ fun NetworkSettingsScreen(
                                     )
                                 }
                             },
+                            enabled = settings.adBlockEnabled,
                             modifier = Modifier.fillMaxWidth().testTag("save_custom_blocker_lists")
                         ) {
                             Text("Save custom lists")
@@ -542,6 +552,7 @@ fun NetworkSettingsScreen(
                             val isWl = whitelist.any { it.host == currentHost }
                             OutlinedButton(
                                 onClick = { if (isWl) onRemoveWhitelist(currentHost) else onAddWhitelist(currentHost) },
+                                enabled = settings.adBlockEnabled,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(if (isWl) "Re-enable blocker on $currentHost" else "Pause blocker on $currentHost")
@@ -551,15 +562,19 @@ fun NetworkSettingsScreen(
                             OutlinedTextField(
                                 value = newWhitelistHost,
                                 onValueChange = { newWhitelistHost = it },
+                                enabled = settings.adBlockEnabled,
                                 label = { Text("Add site exception") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = {
-                                val h = newWhitelistHost.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
-                                if (h.isNotBlank()) { onAddWhitelist(h); newWhitelistHost = "" }
-                            }) {
+                            IconButton(
+                                enabled = settings.adBlockEnabled,
+                                onClick = {
+                                    val h = newWhitelistHost.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
+                                    if (h.isNotBlank()) { onAddWhitelist(h); newWhitelistHost = "" }
+                                }
+                            ) {
                                 Icon(Icons.Outlined.Add, contentDescription = "Add site exception")
                             }
                         }
@@ -568,8 +583,16 @@ fun NetworkSettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(entry.host, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { onRemoveWhitelist(entry.host) }) {
+                                Text(
+                                    entry.host,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (settings.adBlockEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    enabled = settings.adBlockEnabled,
+                                    onClick = { onRemoveWhitelist(entry.host) }
+                                ) {
                                     Icon(Icons.Outlined.Delete, contentDescription = "Remove site exception", modifier = Modifier.size(18.dp))
                                 }
                             }

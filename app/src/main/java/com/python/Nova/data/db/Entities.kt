@@ -14,7 +14,11 @@ data class BookmarkFolderEntity(
 
 @Entity(
     tableName = "bookmarks",
-    indices = [Index(value = ["url"]), Index(value = ["folderId"])]
+    indices = [
+        Index(value = ["url"]),
+        Index(value = ["folderId"]),
+        Index(value = ["isPrivate", "createdAt"])
+    ]
 )
 data class BookmarkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -33,7 +37,13 @@ data class HistoryEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "downloads")
+@Entity(
+    tableName = "downloads",
+    indices = [
+        Index(value = ["status", "isPaused"]),
+        Index(value = ["queueOrder", "createdAt"])
+    ]
+)
 data class DownloadEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val systemDownloadId: Long = -1L,
@@ -55,7 +65,7 @@ data class DownloadEntity(
     val queueOrder: Int = 0
 )
 
-@Entity(tableName = "offline_pages")
+@Entity(tableName = "offline_pages", indices = [Index(value = ["savedAt"])])
 data class OfflinePageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -81,7 +91,7 @@ data class SiteUserAgentEntity(
     val label: String
 )
 
-@Entity(tableName = "user_scripts")
+@Entity(tableName = "user_scripts", indices = [Index(value = ["enabled"]), Index(value = ["createdAt"])])
 data class UserScriptEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -106,7 +116,7 @@ data class AdWhitelistEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "speed_dials")
+@Entity(tableName = "speed_dials", indices = [Index(value = ["sortOrder"])])
 data class SpeedDialEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -129,7 +139,7 @@ data class TabGroupEntity(
     val colorHex: Long = 0xFF38D4F5
 )
 
-@Entity(tableName = "saved_tabs")
+@Entity(tableName = "saved_tabs", indices = [Index(value = ["sortOrder"])])
 data class SavedTabEntity(
     @PrimaryKey val id: String,
     val url: String,
@@ -165,7 +175,7 @@ data class PasswordEntryEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "vault_items")
+@Entity(tableName = "vault_items", indices = [Index(value = ["addedAt"])])
 data class VaultItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val originalFileName: String,
@@ -176,7 +186,7 @@ data class VaultItemEntity(
     val addedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "site_data_usage")
+@Entity(tableName = "site_data_usage", indices = [Index(value = ["lastUpdated"])])
 data class SiteDataUsageEntity(
     @PrimaryKey val host: String,
     val bytesReceived: Long = 0L,

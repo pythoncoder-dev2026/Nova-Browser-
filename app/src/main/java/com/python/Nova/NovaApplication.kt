@@ -9,9 +9,14 @@ import com.python.Nova.network.AdBlocker
 import com.python.Nova.network.LocalProxyServer
 import com.python.Nova.network.ProxyManager
 import com.python.Nova.network.TorManager
+import com.python.Nova.perf.PerformanceMonitor
 import com.python.Nova.security.CrashReporter
 import com.python.Nova.security.CryptoHelper
 import com.python.Nova.security.SecurityGuard
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 class NovaApplication : Application() {
 
@@ -29,17 +34,23 @@ class NovaApplication : Application() {
         private set
     lateinit var torManager: TorManager
         private set
-    lateinit var securityStatus: SecurityGuard.SecurityStatus
+
+    private val _securityStatus = MutableStateFlow(SecurityGuard.SecurityStatus())
+    val securityStatusFlow: StateFlow<SecurityGuard.SecurityStatus> = _securityStatus.asStateFlow()
+
+    @Volatile
+    var securityStatus: SecurityGuard.SecurityStatus = SecurityGuard.SecurityStatus()
         private set
+
+    private val securityEvalStarted = AtomicBoolean(false)
+    private val securityEvalFinished = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
+        PerformanceMonitor.markAppCreate()
         DevLogger.init(this)
         CrashReporter.install(this)
         DevLogger.info("Lifecycle", "Application.onCreate")
-        runCatching { CryptoHelper.init(this) }
-        securityStatus = runCatching { SecurityGuard.evaluate(this) }
-            .getOrDefault(SecurityGuard.SecurityStatus())
         database = NovaDatabase.getInstance(this)
         preferences = NovaPreferences(this)
         repository = NovaRepository(database, preferences)
@@ -49,5 +60,40 @@ class NovaApplication : Application() {
         torManager = TorManager(this, localProxyServer)
         localProxyServer.torSocksPortProvider = { torManager.activeSocksPort }
         proxyManager = ProxyManager(localProxyServer)
+    }
+
+    /**
+     * Runs CryptoHelper feature check and SecurityGuard anti-tamper checks on a background thread
+     * after the first frame so cold startup stays fast without weakening any security protection.
+     */
+    fun triggerDeferredSecurityAndCryptoInit() {
+        if (!securityEvalStarted.compareAndSet(false, true)) return
+        Thread({
+            runCatching { CryptoHelper.init(this) }
+            val status = runCatching { SecurityGuard.evaluate(this) }
+                .getOrDefault(SecurityGuard.SecurityStatus())
+            securityStatus = status
+            _securityStatus.value = status
+            securityEvalFinished.set(true)
+        }, "NovaSecurityInit").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+            start()
+        }
+    }
+
+    /**
+     * Ensures SecurityGuard has completed before sensitive screens (Passwords / Media Vault) open.
+     */
+    fun ensureSecurityEvaluatedSync(): SecurityGuard.SecurityStatus {
+        if (securityEvalFinished.get()) return securityStatus
+        triggerDeferredSecurityAndCryptoInit()
+        // If called before background eval completes, evaluate directly so security is never bypassed.
+        val status = runCatching { SecurityGuard.evaluate(this) }
+            .getOrDefault(SecurityGuard.SecurityStatus())
+        securityStatus = status
+        _securityStatus.value = status
+        securityEvalFinished.set(true)
+        return status
     }
 }

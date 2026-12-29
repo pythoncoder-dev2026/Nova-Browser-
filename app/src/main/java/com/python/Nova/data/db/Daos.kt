@@ -16,6 +16,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE isPrivate = :isPrivate ORDER BY createdAt DESC")
     fun observeBookmarks(isPrivate: Boolean): Flow<List<BookmarkEntity>>
 
+    @Query("SELECT * FROM bookmarks WHERE isPrivate = :isPrivate ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getBookmarksPaged(isPrivate: Boolean, limit: Int, offset: Int): List<BookmarkEntity>
+
     @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
     suspend fun getAllBookmarksOnce(): List<BookmarkEntity>
 
@@ -52,6 +55,12 @@ interface HistoryDao {
     @Query("SELECT * FROM history ORDER BY timestamp DESC LIMIT 500")
     fun observeHistory(): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history ORDER BY timestamp DESC LIMIT :limit")
+    fun observeHistoryPaged(limit: Int): Flow<List<HistoryEntity>>
+
+    @Query("SELECT COUNT(*) FROM history")
+    fun observeHistoryCount(): Flow<Int>
+
     @Query("SELECT * FROM history WHERE title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%' ORDER BY timestamp DESC LIMIT 100")
     fun searchHistory(query: String): Flow<List<HistoryEntity>>
 
@@ -72,6 +81,9 @@ interface HistoryDao {
 interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY queueOrder ASC, createdAt DESC")
     fun observeDownloads(): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM downloads ORDER BY queueOrder ASC, createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getDownloadsPaged(limit: Int, offset: Int): List<DownloadEntity>
 
     @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DownloadEntity?
