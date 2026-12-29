@@ -9,6 +9,11 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.CancellationSignal
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -90,6 +95,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.python.Nova.iss.IssRadarMapConstants
+import com.python.Nova.logging.DevLogger
 import com.python.Nova.model.IssRadarState
 import com.python.Nova.network.WidgetsDataClient
 import com.python.Nova.ui.theme.JetBrainsMonoFamily
@@ -838,19 +844,47 @@ private fun IssLeafletMapView(
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
-                setBackgroundColor(AndroidColor.TRANSPARENT)
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                setBackgroundColor(if (isDark) AndroidColor.parseColor("#0a1428") else AndroidColor.parseColor("#cfe3f6"))
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
+                // Force JS, DOM storage, and image loading for this internal page regardless of
+                // Site Settings, ad blocker, data saver, or "block images".
                 settings.apply {
                     javaScriptEnabled = true
-                    domStorageEnabled = false
+                    domStorageEnabled = true
+                    loadsImagesAutomatically = true
+                    blockNetworkImage = false
+                    blockNetworkLoads = false
                     allowFileAccess = false
                     allowContentAccess = false
-                    databaseEnabled = false
+                    useWideViewPort = false
+                    loadWithOverviewMode = false
                     setSupportZoom(false)
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     cacheMode = WebSettings.LOAD_DEFAULT
-                    userAgentString = "NovaBrowser/1.0 (ISS Radar)"
+                    userAgentString = "NovaBrowser/1.0 (com.python.Nova; ISS Radar)"
+                }
+                addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                    if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                        (v as? WebView)?.evaluateJavascript("window.NovaIss && window.NovaIss.invalidate();", null)
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        val msg = consoleMessage ?: return false
+                        val formatted = "${msg.message()} (${msg.sourceId()}:${msg.lineNumber()})"
+                        when (msg.messageLevel()) {
+                            ConsoleMessage.MessageLevel.ERROR -> DevLogger.error("IssRadarMap", formatted)
+                            ConsoleMessage.MessageLevel.WARNING -> DevLogger.warn("IssRadarMap", formatted)
+                            else -> Unit
+                        }
+                        return true
+                    }
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -873,16 +907,50 @@ private fun IssLeafletMapView(
                         return true
                     }
 
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        DevLogger.error(
+                            "IssRadarMap",
+                            "WebView error (${error?.errorCode}): ${error?.description} for ${request?.url}"
+                        )
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?
+                    ) {
+                        super.onReceivedHttpError(view, request, errorResponse)
+                        if ((errorResponse?.statusCode ?: 0) >= 400) {
+                            DevLogger.warn(
+                                "IssRadarMap",
+                                "HTTP ${errorResponse?.statusCode} for ${request?.url}"
+                            )
+                        }
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         pageLoaded = true
-                        view?.let { pushStateToMap(it) }
+                        view?.let { wv ->
+                            pushStateToMap(wv)
+                            wv.postDelayed({
+                                wv.evaluateJavascript("window.NovaIss && window.NovaIss.invalidate();", null)
+                            }, 180L)
+                        }
                     }
                 }
                 loadUrl(IssRadarMapConstants.MAP_URL)
                 webViewRef = this
                 onWebViewReady(this)
             }
+        },
+        update = { wv ->
+            wv.setBackgroundColor(if (isDark) AndroidColor.parseColor("#0a1428") else AndroidColor.parseColor("#cfe3f6"))
         },
         modifier = modifier
     )
@@ -891,6 +959,7 @@ private fun IssLeafletMapView(
         onDispose {
             webViewRef?.apply {
                 stopLoading()
+                webChromeClient = null
                 webViewClient = WebViewClient()
                 destroy()
             }

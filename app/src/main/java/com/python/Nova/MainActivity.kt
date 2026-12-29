@@ -1073,6 +1073,8 @@ private fun NovaBrowserRoot(
                                                     onVoiceSearch = launchVoiceSearch,
                                                     onQrScan = { viewModel.navigateTo(BrowserScreen.QR_SCANNER) },
                                                     onAddSpeedDial = { t, u -> scope.launch { viewModel.repo.addSpeedDial(t, u) } },
+                                                    onUpdateSpeedDial = { d -> scope.launch { viewModel.repo.updateSpeedDial(d) } },
+                                                    onMoveSpeedDial = { d, delta -> scope.launch { viewModel.repo.moveCustomSpeedDial(d, delta) } },
                                                     onDeleteSpeedDial = { d -> scope.launch { viewModel.repo.deleteSpeedDial(d) } },
                                                     onRefreshHome = {
                                                         viewModel.refreshHomeContent()

@@ -36,7 +36,10 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WbSunny
@@ -81,6 +84,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.python.Nova.R
 import com.python.Nova.browser.UrlUtils
+import com.python.Nova.data.db.FixedSpeedDials
 import com.python.Nova.data.db.SpeedDialEntity
 import com.python.Nova.model.FlightRadarState
 import com.python.Nova.model.HomeWidgetType
@@ -135,6 +139,8 @@ fun HomeScreen(
     onVoiceSearch: () -> Unit,
     onQrScan: () -> Unit,
     onAddSpeedDial: (title: String, url: String) -> Unit,
+    onUpdateSpeedDial: (SpeedDialEntity) -> Unit = {},
+    onMoveSpeedDial: (SpeedDialEntity, Int) -> Unit = { _, _ -> },
     onDeleteSpeedDial: (SpeedDialEntity) -> Unit,
     onRefreshHome: () -> Unit,
     onChangeCity: (String) -> Unit,
@@ -153,6 +159,8 @@ fun HomeScreen(
     onLogoClick: () -> Unit = {}
 ) {
     var showAddDial by remember { mutableStateOf(false) }
+    var dialMenuTarget by remember { mutableStateOf<SpeedDialEntity?>(null) }
+    var dialToEdit by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var dialToRemove by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var showCityDialog by remember { mutableStateOf(false) }
     val hasWallpaper = settings.homeWallpaperUri.isNotBlank() && !isIncognito
@@ -457,14 +465,19 @@ fun HomeScreen(
                                                 onLongClick = {}
                                             )
                                         } else {
+                                            val isFixed = FixedSpeedDials.isFixedDial(dial)
                                             SpeedDialTile(
                                                 title = dial.title,
                                                 url = dial.url,
                                                 initial = dial.title.firstOrNull()?.uppercase() ?: "W",
                                                 isAddButton = false,
+                                                isFixed = isFixed,
                                                 modifier = Modifier.weight(1f),
                                                 onClick = { onOpenUrl(dial.url) },
-                                                onLongClick = { dialToRemove = dial }
+                                                onLongClick = {
+                                                    // Fixed sites cannot be deleted, edited, or moved.
+                                                    if (!isFixed) dialMenuTarget = dial
+                                                }
                                             )
                                         }
                                     }
@@ -587,6 +600,7 @@ fun HomeScreen(
     if (showAddDial) {
         var title by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("https://") }
+        var addError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showAddDial = false },
             title = { Text("Add Speed Dial") },
@@ -594,7 +608,7 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = { title = it; addError = null },
                         label = { Text("Name") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
@@ -602,20 +616,28 @@ fun HomeScreen(
                     )
                     OutlinedTextField(
                         value = url,
-                        onValueChange = { url = it },
+                        onValueChange = { url = it; addError = null },
                         label = { Text("URL") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    addError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = NovaDanger)
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     val clean = url.trim()
-                    if (title.isNotBlank() && UrlUtils.isSafeNavigableUrl(clean)) {
-                        onAddSpeedDial(title.trim(), clean)
-                        showAddDial = false
+                    when {
+                        title.isBlank() -> addError = "Enter a site name."
+                        !UrlUtils.isSafeNavigableUrl(clean) -> addError = "Enter a valid http/https URL."
+                        FixedSpeedDials.isFixedUrl(clean) -> addError = "Google, GitHub, Cloudflare, and Archive are already pinned."
+                        else -> {
+                            onAddSpeedDial(title.trim(), clean)
+                            showAddDial = false
+                        }
                     }
                 }) { Text("Save") }
             },
@@ -625,21 +647,161 @@ fun HomeScreen(
         )
     }
 
+    dialMenuTarget?.let { dial ->
+        if (!FixedSpeedDials.isFixedDial(dial)) {
+            val customList = speedDials.filterNot { FixedSpeedDials.isFixedDial(it) }
+            val customIdx = customList.indexOfFirst { it.id == dial.id }
+            val canMoveEarlier = customIdx > 0
+            val canMoveLater = customIdx in 0 until customList.lastIndex
+            AlertDialog(
+                onDismissRequest = { dialMenuTarget = null },
+                title = { Text(dial.title) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            dial.url,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (canMoveEarlier || canMoveLater) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onMoveSpeedDial(dial, -1)
+                                        dialMenuTarget = null
+                                    },
+                                    enabled = canMoveEarlier,
+                                    modifier = Modifier.weight(1f).testTag("speed_dial_move_left")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Earlier")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onMoveSpeedDial(dial, 1)
+                                        dialMenuTarget = null
+                                    },
+                                    enabled = canMoveLater,
+                                    modifier = Modifier.weight(1f).testTag("speed_dial_move_right")
+                                ) {
+                                    Text("Later")
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                dialMenuTarget = null
+                                dialToEdit = dial
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("speed_dial_edit")
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Edit")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                dialMenuTarget = null
+                                dialToRemove = dial
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("speed_dial_delete")
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = NovaDanger, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Remove", color = NovaDanger)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { dialMenuTarget = null }) { Text("Close") }
+                }
+            )
+        } else {
+            dialMenuTarget = null
+        }
+    }
+
+    dialToEdit?.let { dial ->
+        if (!FixedSpeedDials.isFixedDial(dial)) {
+            var editTitle by remember(dial.id) { mutableStateOf(dial.title) }
+            var editUrl by remember(dial.id) { mutableStateOf(dial.url) }
+            var editError by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { dialToEdit = null },
+                title = { Text("Edit Speed Dial") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = editTitle,
+                            onValueChange = { editTitle = it; editError = null },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editUrl,
+                            onValueChange = { editUrl = it; editError = null },
+                            label = { Text("URL") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        editError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = NovaDanger)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        val clean = editUrl.trim()
+                        when {
+                            editTitle.isBlank() -> editError = "Enter a site name."
+                            !UrlUtils.isSafeNavigableUrl(clean) -> editError = "Enter a valid http/https URL."
+                            FixedSpeedDials.isFixedUrl(clean) -> editError = "Google, GitHub, Cloudflare, and Archive are pinned."
+                            else -> {
+                                onUpdateSpeedDial(dial.copy(title = editTitle.trim(), url = clean))
+                                dialToEdit = null
+                            }
+                        }
+                    }) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dialToEdit = null }) { Text("Cancel") }
+                }
+            )
+        } else {
+            dialToEdit = null
+        }
+    }
+
     dialToRemove?.let { dial ->
-        AlertDialog(
-            onDismissRequest = { dialToRemove = null },
-            title = { Text("Remove ${dial.title}?") },
-            text = { Text("Remove this shortcut from your Speed Dial?") },
-            confirmButton = {
-                Button(onClick = {
-                    onDeleteSpeedDial(dial)
-                    dialToRemove = null
-                }) { Text("Remove") }
-            },
-            dismissButton = {
-                TextButton(onClick = { dialToRemove = null }) { Text("Cancel") }
-            }
-        )
+        if (!FixedSpeedDials.isFixedDial(dial)) {
+            AlertDialog(
+                onDismissRequest = { dialToRemove = null },
+                title = { Text("Remove ${dial.title}?") },
+                text = { Text("Remove this shortcut from your Speed Dial?") },
+                confirmButton = {
+                    Button(onClick = {
+                        onDeleteSpeedDial(dial)
+                        dialToRemove = null
+                    }) { Text("Remove") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dialToRemove = null }) { Text("Cancel") }
+                }
+            )
+        } else {
+            dialToRemove = null
+        }
     }
 
     if (showCityDialog) {
@@ -670,6 +832,7 @@ private fun SpeedDialTile(
     url: String,
     initial: String,
     isAddButton: Boolean,
+    isFixed: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -692,7 +855,10 @@ private fun SpeedDialTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (isFixed) null else onLongClick
+            )
             .padding(vertical = 8.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -715,7 +881,7 @@ private fun SpeedDialTile(
                 isAddButton -> Icon(Icons.Outlined.Add, contentDescription = "Add speed dial", tint = MaterialTheme.colorScheme.primary)
                 loadedIcon != null -> Image(
                     bitmap = loadedIcon.asImageBitmap(),
-                    contentDescription = "$title icon",
+                    contentDescription = if (isFixed) "$title (pinned)" else "$title icon",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(30.dp)
@@ -727,6 +893,24 @@ private fun SpeedDialTile(
                     color = tileColor,
                     fontWeight = FontWeight.Bold
                 )
+            }
+            if (isFixed && !isAddButton) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(13.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Lock,
+                        contentDescription = "Pinned site",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(8.dp)
+                    )
+                }
             }
         }
         Text(

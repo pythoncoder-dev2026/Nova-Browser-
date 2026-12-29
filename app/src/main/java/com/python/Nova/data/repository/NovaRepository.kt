@@ -14,6 +14,7 @@ import com.python.Nova.data.db.SavedTabEntity
 import com.python.Nova.data.db.SiteDataUsageEntity
 import com.python.Nova.data.db.SitePermissionEntity
 import com.python.Nova.data.db.SiteUserAgentEntity
+import com.python.Nova.data.db.FixedSpeedDials
 import com.python.Nova.data.db.SpeedDialEntity
 import com.python.Nova.data.db.TabGroupEntity
 import com.python.Nova.data.db.UserAgentEntity
@@ -28,6 +29,7 @@ import com.python.Nova.model.SearchEngine
 import com.python.Nova.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -51,6 +53,7 @@ class NovaRepository(
     val sitePermissions: Flow<List<SitePermissionEntity>> = db.privacyDao().observePermissions()
     val adWhitelist: Flow<List<AdWhitelistEntity>> = db.privacyDao().observeWhitelist()
     val speedDials: Flow<List<SpeedDialEntity>> = db.homeDao().observeSpeedDials()
+        .map { FixedSpeedDials.ensureFixedFirst(it) }
     val rssFeeds: Flow<List<RssFeedEntity>> = db.homeDao().observeRssFeeds()
     val tabGroups: Flow<List<TabGroupEntity>> = db.tabSessionDao().observeGroups()
 
@@ -60,20 +63,66 @@ class NovaRepository(
     val vaultItems: Flow<List<VaultItemEntity>> = db.vaultDao().observeAll()
     val siteDataUsage: Flow<List<SiteDataUsageEntity>> = db.dataUsageDao().observeAll()
 
+    suspend fun ensureFixedSpeedDialsPresent() {
+        val current = db.homeDao().observeSpeedDials().first()
+        val fixedSeen = mutableMapOf<String, SpeedDialEntity>()
+        val customs = mutableListOf<SpeedDialEntity>()
+
+        for (dial in current) {
+            val key = FixedSpeedDials.fixedKeyForUrl(dial.url)
+            if (key != null) {
+                if (key in fixedSeen) {
+                    // Remove duplicate of a fixed site
+                    db.homeDao().deleteSpeedDial(dial)
+                } else {
+                    fixedSeen[key] = dial
+                }
+            } else {
+                customs.add(dial)
+            }
+        }
+
+        // Insert missing fixed sites and keep canonical title, URL, and sortOrder 0..3
+        FixedSpeedDials.SPECS.forEach { spec ->
+            val existing = fixedSeen[spec.key]
+            if (existing == null) {
+                db.homeDao().insertSpeedDial(
+                    SpeedDialEntity(title = spec.title, url = spec.url, sortOrder = spec.sortOrder)
+                )
+            } else if (existing.title != spec.title || existing.url != spec.url || existing.sortOrder != spec.sortOrder) {
+                db.homeDao().updateSpeedDial(
+                    existing.copy(title = spec.title, url = spec.url, sortOrder = spec.sortOrder)
+                )
+            }
+        }
+
+        // Ensure all custom dials sit cleanly after the 4 fixed sites
+        val baseSort = FixedSpeedDials.SPECS.size
+        customs.sortedWith(compareBy<SpeedDialEntity> { it.sortOrder }.thenBy { it.id })
+            .forEachIndexed { idx, dial ->
+                val targetSort = baseSort + idx
+                if (dial.sortOrder != targetSort) {
+                    db.homeDao().updateSpeedDial(dial.copy(sortOrder = targetSort))
+                }
+            }
+    }
+
     suspend fun ensureDefaultsSeeded() {
         prefs.migrateLegacyDefaultsIfNeeded()
         if (db.homeDao().anySpeedDial() == null) {
-            val defaults = listOf(
-                SpeedDialEntity(title = "Wikipedia", url = "https://www.wikipedia.org", sortOrder = 0),
-                SpeedDialEntity(title = "Google", url = "https://www.google.com", sortOrder = 1),
-                SpeedDialEntity(title = "GitHub", url = "https://github.com", sortOrder = 2),
-                SpeedDialEntity(title = "Hacker News", url = "https://news.ycombinator.com", sortOrder = 3),
-                SpeedDialEntity(title = "MDN Docs", url = "https://developer.mozilla.org", sortOrder = 4),
-                SpeedDialEntity(title = "Reddit", url = "https://www.reddit.com", sortOrder = 5),
-                SpeedDialEntity(title = "Archive", url = "https://archive.org", sortOrder = 6),
-                SpeedDialEntity(title = "BBC News", url = "https://www.bbc.com", sortOrder = 7)
+            val fixed = FixedSpeedDials.SPECS.map { spec ->
+                SpeedDialEntity(title = spec.title, url = spec.url, sortOrder = spec.sortOrder)
+            }
+            val extras = listOf(
+                SpeedDialEntity(title = "Wikipedia", url = "https://www.wikipedia.org", sortOrder = 4),
+                SpeedDialEntity(title = "Hacker News", url = "https://news.ycombinator.com", sortOrder = 5),
+                SpeedDialEntity(title = "MDN Docs", url = "https://developer.mozilla.org", sortOrder = 6),
+                SpeedDialEntity(title = "Reddit", url = "https://www.reddit.com", sortOrder = 7),
+                SpeedDialEntity(title = "BBC News", url = "https://www.bbc.com", sortOrder = 8)
             )
-            defaults.forEach { db.homeDao().insertSpeedDial(it) }
+            (fixed + extras).forEach { db.homeDao().insertSpeedDial(it) }
+        } else {
+            ensureFixedSpeedDialsPresent()
         }
         if (db.homeDao().anyRssFeed() == null) {
             db.homeDao().insertRssFeed(RssFeedEntity(name = "Hacker News", url = "https://news.ycombinator.com/rss", enabled = true))
@@ -216,10 +265,53 @@ class NovaRepository(
     suspend fun clearDataUsage() = db.dataUsageDao().clearAll()
 
     // Home
-    suspend fun addSpeedDial(title: String, url: String) =
-        db.homeDao().insertSpeedDial(SpeedDialEntity(title = title, url = url))
-    suspend fun updateSpeedDial(dial: SpeedDialEntity) = db.homeDao().updateSpeedDial(dial)
-    suspend fun deleteSpeedDial(dial: SpeedDialEntity) = db.homeDao().deleteSpeedDial(dial)
+    suspend fun addSpeedDial(title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty() || FixedSpeedDials.isFixedUrl(cleanUrl)) return
+        val current = db.homeDao().observeSpeedDials().first()
+        val duplicate = current.any { it.url.trim().trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true) }
+        if (duplicate) return
+        val maxSort = (current.maxOfOrNull { it.sortOrder } ?: (FixedSpeedDials.SPECS.size - 1))
+            .coerceAtLeast(FixedSpeedDials.SPECS.size - 1)
+        db.homeDao().insertSpeedDial(
+            SpeedDialEntity(title = title.trim().ifBlank { cleanUrl }, url = cleanUrl, sortOrder = maxSort + 1)
+        )
+    }
+
+    suspend fun updateSpeedDial(dial: SpeedDialEntity) {
+        if (FixedSpeedDials.isFixedDial(dial) || FixedSpeedDials.isFixedUrl(dial.url)) return
+        val current = db.homeDao().observeSpeedDials().first()
+        val existing = current.firstOrNull { it.id == dial.id } ?: return
+        if (FixedSpeedDials.isFixedDial(existing)) return
+        db.homeDao().updateSpeedDial(dial.copy(sortOrder = dial.sortOrder.coerceAtLeast(FixedSpeedDials.SPECS.size)))
+    }
+
+    suspend fun deleteSpeedDial(dial: SpeedDialEntity) {
+        if (FixedSpeedDials.isFixedDial(dial)) return
+        val current = db.homeDao().observeSpeedDials().first()
+        val existing = current.firstOrNull { it.id == dial.id } ?: return
+        if (FixedSpeedDials.isFixedDial(existing)) return
+        db.homeDao().deleteSpeedDial(existing)
+    }
+
+    suspend fun moveCustomSpeedDial(dial: SpeedDialEntity, delta: Int) {
+        if (FixedSpeedDials.isFixedDial(dial) || delta == 0) return
+        val customs = db.homeDao().observeSpeedDials().first()
+            .filterNot { FixedSpeedDials.isFixedDial(it) }
+            .sortedWith(compareBy<SpeedDialEntity> { it.sortOrder }.thenBy { it.id })
+            .toMutableList()
+        val idx = customs.indexOfFirst { it.id == dial.id }
+        if (idx == -1) return
+        val target = (idx + delta).coerceIn(0, customs.lastIndex)
+        if (target == idx) return
+        val item = customs.removeAt(idx)
+        customs.add(target, item)
+        val baseSort = FixedSpeedDials.SPECS.size
+        customs.forEachIndexed { i, entry ->
+            db.homeDao().updateSpeedDial(entry.copy(sortOrder = baseSort + i))
+        }
+    }
+
     suspend fun addRssFeed(name: String, url: String): Long = db.homeDao().insertRssFeed(RssFeedEntity(name = name, url = url, enabled = true))
     suspend fun updateRssFeed(feed: RssFeedEntity) = db.homeDao().updateRssFeed(feed)
     suspend fun deleteRssFeed(feed: RssFeedEntity) = db.homeDao().deleteRssFeed(feed)
@@ -235,13 +327,14 @@ class NovaRepository(
 
     /**
      * Panic wipe: clears history, site permissions, saved session tabs, and data usage.
-     * STRICTLY PRESERVES bookmarks, saved passwords, and media vault items.
+     * STRICTLY PRESERVES bookmarks, saved passwords, media vault items, and fixed speed dials.
      */
     suspend fun panicClearBrowsingData() {
         db.historyDao().clearAll()
         db.privacyDao().clearPermissions()
         db.tabSessionDao().clearSavedTabs()
         db.dataUsageDao().clearAll()
+        ensureFixedSpeedDialsPresent()
     }
 
     // Export Backup JSON (excludes ALL secrets: passwords, vault items, PIN hash/salt, VPN keys, proxy passwords)
@@ -476,6 +569,7 @@ class NovaRepository(
             }
         }
 
+        ensureFixedSpeedDialsPresent()
         "Restored $bCount bookmarks, $uCount user agents, and $sCount scripts (imported scripts start disabled for safety)."
     }
 }

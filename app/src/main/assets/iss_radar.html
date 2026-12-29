@@ -5,44 +5,48 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <meta name="referrer" content="no-referrer" />
 <title>ISS Radar</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" crossorigin="anonymous" />
+<link rel="stylesheet" href="./leaflet/leaflet.css" />
 <style>
   html, body {
     margin: 0;
     padding: 0;
     width: 100%;
     height: 100%;
+    min-height: 180px;
     overflow: hidden;
-    background: #0b1220;
+    background: #0a1428;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
   body.light {
-    background: #e2e8f0;
+    background: #cfe3f6;
   }
   #map {
-    position: absolute;
-    inset: 0;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
     width: 100%;
     height: 100%;
-    background: #0b1220;
+    min-height: 180px;
+    background: #0a1428;
   }
   body.light #map {
-    background: #dce8f5;
+    background: #cfe3f6;
   }
-  /* Subtle dark-mode styling for standard OSM tiles while keeping roads & labels legible */
   body.dark .leaflet-tile-pane {
-    filter: invert(0.92) hue-rotate(185deg) saturate(0.75) brightness(0.92) contrast(0.95);
+    filter: invert(0.9) hue-rotate(185deg) saturate(0.72) brightness(0.9) contrast(0.96);
   }
   .leaflet-control-attribution {
-    background: rgba(15, 23, 42, 0.72) !important;
+    background: rgba(10, 20, 40, 0.78) !important;
     color: #cbd5e1 !important;
     font-size: 9px !important;
     line-height: 1.25 !important;
-    padding: 2px 5px !important;
+    padding: 2px 6px !important;
     border-top-left-radius: 6px;
   }
   body.light .leaflet-control-attribution {
-    background: rgba(255, 255, 255, 0.85) !important;
+    background: rgba(255, 255, 255, 0.88) !important;
     color: #334155 !important;
   }
   .leaflet-control-attribution a {
@@ -54,36 +58,37 @@
   }
   .iss-icon-wrap {
     position: relative;
-    width: 44px;
-    height: 44px;
+    width: 48px;
+    height: 48px;
     display: flex;
     align-items: center;
     justify-content: center;
+    pointer-events: auto;
   }
   .iss-pulse {
     position: absolute;
-    width: 38px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     animation: issPulse 2.4s ease-out infinite;
     pointer-events: none;
   }
   .iss-pulse.daylight {
     border: 2px solid #f59e0b;
-    background: rgba(245, 158, 11, 0.22);
+    background: rgba(245, 158, 11, 0.25);
   }
   .iss-pulse.eclipsed {
-    border: 2px solid #6366f1;
-    background: rgba(99, 102, 241, 0.24);
+    border: 2px solid #818cf8;
+    background: rgba(129, 140, 248, 0.25);
   }
   @keyframes issPulse {
-    0% { transform: scale(0.6); opacity: 0.95; }
-    100% { transform: scale(1.45); opacity: 0; }
+    0% { transform: scale(0.55); opacity: 0.95; }
+    100% { transform: scale(1.5); opacity: 0; }
   }
   .iss-svg {
     position: relative;
     z-index: 2;
-    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.65));
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.75));
   }
   .city-pin {
     width: 14px;
@@ -91,58 +96,62 @@
     border-radius: 50%;
     background: #10b981;
     border: 2.5px solid #ffffff;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
   }
   #statusBanner {
-    position: absolute;
+    position: fixed;
     top: 8px;
     left: 8px;
-    right: 8px;
-    z-index: 900;
+    right: 54px;
+    z-index: 1200;
     display: none;
     align-items: center;
-    justify-content: center;
-    text-align: center;
-    padding: 6px 10px;
+    text-align: left;
+    padding: 5px 9px;
     border-radius: 10px;
     background: rgba(15, 23, 42, 0.88);
-    color: #fecaca;
-    border: 1px solid rgba(239, 68, 68, 0.55);
-    font-size: 11px;
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    font-size: 10px;
+    line-height: 1.3;
     font-weight: 500;
     pointer-events: none;
   }
+  #statusBanner.error {
+    color: #fecaca;
+    border-color: rgba(239, 68, 68, 0.65);
+  }
   #fatalOverlay {
-    position: absolute;
+    position: fixed;
     inset: 0;
-    z-index: 950;
+    z-index: 1300;
     display: none;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     text-align: center;
-    padding: 20px;
-    background: #0f172a;
+    padding: 18px;
+    background: #0a1428;
     color: #e2e8f0;
-    gap: 8px;
+    gap: 6px;
   }
   body.light #fatalOverlay {
     background: #f1f5f9;
     color: #1e293b;
   }
   #fatalOverlay strong { font-size: 13px; }
-  #fatalOverlay span { font-size: 11px; opacity: 0.78; max-width: 260px; }
+  #fatalOverlay span { font-size: 11px; opacity: 0.8; max-width: 280px; }
 </style>
 </head>
 <body class="dark">
 <div id="map"></div>
 <div id="statusBanner"></div>
 <div id="fatalOverlay">
-  <strong>Map unavailable</strong>
-  <span id="fatalText">Cannot load Leaflet / OpenStreetMap tiles. Check internet, DNS, proxy, VPN, or Tor settings.</span>
+  <strong>ISS Map error</strong>
+  <span id="fatalText">Could not initialize local Leaflet engine.</span>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" crossorigin="anonymous"></script>
+<script src="./leaflet/leaflet.js"></script>
 <script>
 (function() {
   var state = {
@@ -151,33 +160,44 @@
     hasCenteredOnce: false,
     tileErrorCount: 0,
     tileLoadCount: 0,
-    interactive: true
+    interactive: true,
+    lastPayload: null
   };
 
   var fatalOverlay = document.getElementById('fatalOverlay');
+  var fatalText = document.getElementById('fatalText');
   var statusBanner = document.getElementById('statusBanner');
 
-  function showBanner(msg) {
+  function logJsError(msg) {
+    try { console.error('[ISS_RADAR] ' + msg); } catch (_) {}
+  }
+
+  function showBanner(msg, isError) {
     if (!msg) {
       statusBanner.style.display = 'none';
       statusBanner.textContent = '';
+      statusBanner.className = '';
       return;
     }
     statusBanner.textContent = msg;
+    statusBanner.className = isError ? 'error' : '';
     statusBanner.style.display = 'flex';
   }
 
-  function applyTheme(isDark) {
-    state.darkMode = !!isDark;
-    document.body.className = state.darkMode ? 'dark' : 'light';
-  }
+  window.addEventListener('error', function(e) {
+    var msg = (e && e.message) ? e.message : 'Unknown script error';
+    logJsError(msg);
+  });
 
   if (typeof L === 'undefined') {
+    logJsError('Local Leaflet script failed to define window.L');
     fatalOverlay.style.display = 'flex';
+    fatalText.textContent = 'Bundled Leaflet script did not load.';
     window.NovaIss = {
+      ready: false,
       updateIss: function() {},
       setFollow: function() {},
-      setTheme: applyTheme,
+      setTheme: function() {},
       zoomIn: function() {},
       zoomOut: function() {},
       setUserLocation: function() {},
@@ -186,6 +206,87 @@
     };
     return;
   }
+
+  // Simplified offline world coastlines/continents (lon, lat) so ISS icon & paths ALWAYS show even offline.
+  var OFFLINE_WORLD_GEOJSON = {
+    type: 'FeatureCollection',
+    features: [
+      // North America
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-168,66],[-162,70],[-140,70],[-124,70],[-108,71],[-92,69],[-80,63],[-76,56],[-64,59],
+        [-56,52],[-60,46],[-67,45],[-71,42],[-75,35],[-81,25],[-83,29],[-90,29],[-97,26],
+        [-96,19],[-88,21],[-86,16],[-82,9],[-78,9],[-84,12],[-92,15],[-105,20],[-112,24],
+        [-115,31],[-121,35],[-124,41],[-125,49],[-132,54],[-142,60],[-152,58],[-162,55],[-166,60],[-168,66]
+      ]]}},
+      // Greenland
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-52,60],[-44,60],[-32,68],[-22,74],[-20,81],[-38,83],[-60,80],[-70,76],[-58,72],[-52,65],[-52,60]
+      ]]}},
+      // South America
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-78,9],[-72,12],[-62,10],[-50,2],[-35,-6],[-35,-12],[-39,-18],[-44,-23],[-50,-28],
+        [-54,-34],[-62,-39],[-66,-46],[-69,-55],[-74,-52],[-75,-42],[-71,-30],[-72,-18],[-81,-5],[-78,9]
+      ]]}},
+      // Europe
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-9,37],[-9,43],[-2,43],[-4,48],[2,51],[8,54],[10,58],[5,61],[11,66],[20,70],[30,70],
+        [42,67],[54,68],[60,55],[46,48],[40,42],[30,41],[24,38],[18,40],[15,44],[10,44],[4,43],[0,39],[-5,36],[-9,37]
+      ]]}},
+      // UK & Ireland
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-6,50],[1,51],[2,53],[-1,56],[-4,59],[-6,57],[-5,53],[-6,50]
+      ]]}},
+      // Africa
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-17,15],[-16,22],[-10,30],[-6,35],[4,37],[11,37],[12,33],[22,32],[32,31],[36,24],
+        [41,15],[51,12],[49,6],[41,0],[40,-10],[35,-20],[32,-29],[25,-34],[18,-34],[15,-25],
+        [12,-14],[12,-6],[9,4],[0,5],[-8,5],[-14,10],[-17,15]
+      ]]}},
+      // Madagascar
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [44,-25],[47,-25],[50,-15],[49,-12],[46,-15],[44,-21],[44,-25]
+      ]]}},
+      // Asia
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [27,41],[38,42],[44,41],[52,46],[60,55],[58,68],[74,73],[95,76],[115,74],[138,71],
+        [162,69],[176,66],[170,60],[162,56],[156,51],[142,52],[135,44],[129,35],[124,38],
+        [121,31],[120,24],[110,20],[108,12],[104,2],[100,6],[98,16],[90,22],[85,18],[80,10],
+        [77,8],[72,20],[66,25],[56,26],[50,28],[48,22],[43,13],[36,24],[34,32],[36,36],[27,37],[27,41]
+      ]]}},
+      // Sri Lanka
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [80,6],[82,7],[81,9.5],[79.7,8],[80,6]
+      ]]}},
+      // Japan
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [130,31],[134,34],[139,35],[141,39],[142,43],[140,42],[137,37],[132,34],[130,31]
+      ]]}},
+      // Indonesia (simplified Sumatra/Java/Borneo)
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [95,5],[99,3],[105,-5],[103,-6],[97,1],[95,5]
+      ]]}},
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [106,-6],[114,-8],[114,-9],[106,-7],[106,-6]
+      ]]}},
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [109,1],[115,5],[118,2],[116,-4],[110,-3],[109,1]
+      ]]}},
+      // Australia
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [114,-22],[122,-18],[131,-12],[136,-12],[142,-11],[146,-18],[153,-26],[152,-33],
+        [147,-38],[140,-38],[133,-32],[125,-34],[116,-34],[113,-26],[114,-22]
+      ]]}},
+      // New Zealand
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [167,-46],[171,-43],[174,-41],[176,-37],[178,-37],[175,-42],[170,-46],[167,-46]
+      ]]}},
+      // Antarctica
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[
+        [-180,-72],[-150,-74],[-120,-73],[-90,-72],[-60,-65],[-30,-74],[0,-70],[30,-69],
+        [60,-68],[90,-67],[120,-66],[150,-69],[180,-72],[180,-85],[-180,-85],[-180,-72]
+      ]]}}
+    ]
+  };
 
   var map = L.map('map', {
     center: [20, 0],
@@ -197,23 +298,81 @@
     attributionControl: true
   });
 
+  // Base panes: offline outline sits beneath OSM tiles so it's always visible on failure,
+  // and slightly translucent OSM tiles overlay seamlessly when reachable.
+  map.createPane('offlinePane');
+  map.getPane('offlinePane').style.zIndex = '150';
+
+  var graticuleLayer = L.layerGroup().addTo(map);
+  var offlineOutlineLayer = L.geoJSON(OFFLINE_WORLD_GEOJSON, {
+    pane: 'offlinePane',
+    style: function() { return getOutlineStyle(state.darkMode); }
+  }).addTo(map);
+
+  function getOutlineStyle(isDark) {
+    return isDark
+      ? { color: '#38bdf8', weight: 0.9, opacity: 0.65, fillColor: '#162c4a', fillOpacity: 0.95 }
+      : { color: '#64748b', weight: 0.9, opacity: 0.7, fillColor: '#e2e8f0', fillOpacity: 0.95 };
+  }
+
+  function rebuildGraticule() {
+    graticuleLayer.clearLayers();
+    var lineColor = state.darkMode ? '#1e3a5f' : '#94a3b8';
+    var eqColor = state.darkMode ? '#38bdf8' : '#0284c7';
+    [-60, -30, 0, 30, 60].forEach(function(lat) {
+      L.polyline([[lat, -180], [lat, 180]], {
+        pane: 'offlinePane',
+        color: lat === 0 ? eqColor : lineColor,
+        weight: lat === 0 ? 0.9 : 0.5,
+        opacity: lat === 0 ? 0.45 : 0.35,
+        dashArray: lat === 0 ? null : '3, 5',
+        interactive: false
+      }).addTo(graticuleLayer);
+    });
+    for (var lon = -180; lon <= 180; lon += 30) {
+      L.polyline([[-80, lon], [80, lon]], {
+        pane: 'offlinePane',
+        color: lineColor,
+        weight: 0.5,
+        opacity: 0.3,
+        dashArray: '3, 5',
+        interactive: false
+      }).addTo(graticuleLayer);
+    }
+  }
+  rebuildGraticule();
+
+  function applyTheme(isDark) {
+    state.darkMode = !!isDark;
+    document.body.className = state.darkMode ? 'dark' : 'light';
+    offlineOutlineLayer.setStyle(getOutlineStyle(state.darkMode));
+    rebuildGraticule();
+  }
+
   var tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 10,
     minZoom: 1,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    crossOrigin: false
+    crossOrigin: false,
+    updateWhenIdle: false
   }).addTo(map);
 
   tileLayer.on('tileload', function() {
     state.tileLoadCount++;
     state.tileErrorCount = 0;
-    showBanner('');
+    showBanner('', false);
   });
 
-  tileLayer.on('tileerror', function() {
+  tileLayer.on('tileerror', function(err) {
     state.tileErrorCount++;
-    if (state.tileErrorCount >= 4) {
-      showBanner('Map tiles unavailable — check internet, DNS, proxy, VPN, or Tor settings.');
+    var src = (err && err.tile && err.tile.src) ? err.tile.src : 'tile';
+    if (state.tileErrorCount === 1 || state.tileErrorCount % 6 === 0) {
+      logJsError('OSM tile failed: ' + src);
+    }
+    if (state.tileErrorCount >= 3 && state.tileLoadCount === 0) {
+      showBanner('Showing offline world outline — OpenStreetMap tiles unavailable (check connection, DNS, proxy, VPN, or Tor).', false);
+    } else if (state.tileErrorCount >= 5) {
+      showBanner('Some map tiles failed to load — showing offline outline fallback.', false);
     }
   });
 
@@ -228,25 +387,25 @@
     var mode = (visibility === 'daylight') ? 'daylight' : 'eclipsed';
     var accent = (mode === 'daylight') ? '#f59e0b' : '#818cf8';
     var html =
-      '<div class="iss-icon-wrap">' +
+      '<div class="iss-icon-wrap" aria-label="International Space Station">' +
         '<div class="iss-pulse ' + mode + '"></div>' +
-        '<svg class="iss-svg" width="32" height="22" viewBox="0 0 64 44" xmlns="http://www.w3.org/2000/svg">' +
-          '<rect x="2" y="4" width="14" height="36" rx="2" fill="#0284c7" stroke="#e0f2fe" stroke-width="1.5"/>' +
-          '<rect x="48" y="4" width="14" height="36" rx="2" fill="#0284c7" stroke="#e0f2fe" stroke-width="1.5"/>' +
-          '<line x1="2" y1="16" x2="16" y2="16" stroke="#bae6fd" stroke-width="1"/>' +
-          '<line x1="2" y1="28" x2="16" y2="28" stroke="#bae6fd" stroke-width="1"/>' +
-          '<line x1="48" y1="16" x2="62" y2="16" stroke="#bae6fd" stroke-width="1"/>' +
-          '<line x1="48" y1="28" x2="62" y2="28" stroke="#bae6fd" stroke-width="1"/>' +
-          '<rect x="16" y="19" width="32" height="6" rx="2" fill="#f8fafc" stroke="#334155" stroke-width="1"/>' +
-          '<rect x="27" y="10" width="10" height="24" rx="3" fill="' + accent + '" stroke="#ffffff" stroke-width="1.5"/>' +
-          '<circle cx="32" cy="22" r="2.5" fill="#ffffff"/>' +
+        '<svg class="iss-svg" width="38" height="26" viewBox="0 0 64 44" xmlns="http://www.w3.org/2000/svg">' +
+          '<rect x="2" y="4" width="14" height="36" rx="2" fill="#0284c7" stroke="#e0f2fe" stroke-width="1.6"/>' +
+          '<rect x="48" y="4" width="14" height="36" rx="2" fill="#0284c7" stroke="#e0f2fe" stroke-width="1.6"/>' +
+          '<line x1="2" y1="16" x2="16" y2="16" stroke="#bae6fd" stroke-width="1.2"/>' +
+          '<line x1="2" y1="28" x2="16" y2="28" stroke="#bae6fd" stroke-width="1.2"/>' +
+          '<line x1="48" y1="16" x2="62" y2="16" stroke="#bae6fd" stroke-width="1.2"/>' +
+          '<line x1="48" y1="28" x2="62" y2="28" stroke="#bae6fd" stroke-width="1.2"/>' +
+          '<rect x="16" y="19" width="32" height="6" rx="2" fill="#f8fafc" stroke="#1e293b" stroke-width="1.2"/>' +
+          '<rect x="26" y="9" width="12" height="26" rx="3" fill="' + accent + '" stroke="#ffffff" stroke-width="1.6"/>' +
+          '<circle cx="32" cy="22" r="2.8" fill="#ffffff"/>' +
         '</svg>' +
       '</div>';
     return L.divIcon({
-      className: '',
+      className: 'nova-iss-div-icon',
       html: html,
-      iconSize: [44, 44],
-      iconAnchor: [22, 22]
+      iconSize: [48, 48],
+      iconAnchor: [24, 24]
     });
   }
 
@@ -289,6 +448,7 @@
   function updateIss(payload) {
     if (!payload || typeof payload.lat !== 'number' || typeof payload.lon !== 'number') return;
     if (!isFinite(payload.lat) || !isFinite(payload.lon)) return;
+    state.lastPayload = payload;
 
     var pos = [payload.lat, payload.lon];
     lastLatLon = pos;
@@ -303,9 +463,9 @@
     if (Array.isArray(payload.recent) && payload.recent.length > 1) {
       splitTrack(payload.recent).forEach(function(seg) {
         L.polyline(seg, {
-          color: '#06b6d4',
-          weight: 2.8,
-          opacity: 0.92,
+          color: '#22d3ee',
+          weight: 3.0,
+          opacity: 0.95,
           smoothFactor: 1
         }).addTo(recentLayer);
       });
@@ -315,9 +475,9 @@
     if (Array.isArray(payload.predicted) && payload.predicted.length > 1) {
       splitTrack(payload.predicted).forEach(function(seg) {
         L.polyline(seg, {
-          color: '#f59e0b',
-          weight: 2.2,
-          opacity: 0.85,
+          color: '#fbbf24',
+          weight: 2.3,
+          opacity: 0.9,
           dashArray: '6, 8',
           smoothFactor: 1
         }).addTo(predictedLayer);
@@ -329,10 +489,10 @@
         footprintCircle = L.circle(pos, {
           radius: footprintMeters,
           color: strokeColor,
-          weight: 1.5,
-          opacity: 0.75,
+          weight: 1.6,
+          opacity: 0.85,
           fillColor: fillColor,
-          fillOpacity: 0.14
+          fillOpacity: 0.16
         }).addTo(map);
       } else {
         footprintCircle.setLatLng(pos);
@@ -349,7 +509,8 @@
     }
 
     if (state.follow || !state.hasCenteredOnce) {
-      map.panTo(pos, { animate: state.hasCenteredOnce, duration: 0.75 });
+      map.invalidateSize(false);
+      map.panTo(pos, { animate: state.hasCenteredOnce, duration: 0.65 });
       state.hasCenteredOnce = true;
     }
   }
@@ -357,7 +518,7 @@
   function setFollow(enabled) {
     state.follow = !!enabled;
     if (state.follow && lastLatLon) {
-      map.panTo(lastLatLon, { animate: true, duration: 0.6 });
+      map.panTo(lastLatLon, { animate: true, duration: 0.55 });
     }
   }
 
@@ -373,7 +534,7 @@
     if (!userMarker) {
       userMarker = L.marker(pos, {
         icon: L.divIcon({
-          className: '',
+          className: 'nova-city-div-icon',
           html: '<div class="city-pin"></div>',
           iconSize: [14, 14],
           iconAnchor: [7, 7]
@@ -390,10 +551,23 @@
   function zoomIn() { map.zoomIn(); }
   function zoomOut() { map.zoomOut(); }
   function invalidate() {
-    setTimeout(function() { map.invalidateSize(false); }, 60);
+    map.invalidateSize(true);
+    setTimeout(function() {
+      map.invalidateSize(false);
+      if (state.follow && lastLatLon) {
+        map.panTo(lastLatLon, { animate: false });
+      }
+    }, 120);
   }
 
+  if (typeof ResizeObserver !== 'undefined') {
+    var ro = new ResizeObserver(function() { map.invalidateSize(false); });
+    ro.observe(document.getElementById('map'));
+  }
+  window.addEventListener('resize', function() { map.invalidateSize(false); });
+
   window.NovaIss = {
+    ready: true,
     updateIss: updateIss,
     setFollow: setFollow,
     setTheme: applyTheme,
@@ -403,6 +577,9 @@
     invalidate: invalidate,
     setInteractive: setInteractive
   };
+
+  setTimeout(function() { map.invalidateSize(true); }, 80);
+  setTimeout(function() { map.invalidateSize(true); }, 350);
 })();
 </script>
 </body>
